@@ -3,6 +3,16 @@
   "description": "We believe in creating a community where sustainability is accessible for everyone. We are building the future of our planet, one tree at a time.",
   "posts": [
     {
+      "id": "theextraordinarystoryofwojtekthebearthatfoughtinwwii",
+      "title": "The Extraordinary Story of Wojtek | The Bear that Fought in WWII",
+      "description": "Wojtek was a brown bear enlisted in the Polish Army during WWII. His story raises a bigger question: why have humans never domesticated bears?",
+      "link": "https://www.forevergreen.earth/post/the-extraordinary-story-of-wojtek-the-bear-that-fought-in-wwii",
+      "slug": "the-extraordinary-story-of-wojtek-the-bear-that-fought-in-wwii",
+      "pubDate": "2026-11-29T12:00:00.000Z",
+      "imageUrl": "/post/the-extraordinary-story-of-wojtek-the-bear-that-fought-in-wwii/thumbnail.jpg",
+      "author": "Forevergreen"
+    },
+    {
       "id": "whygreatwhitesharksfailincaptivity",
       "title": "Why Great White Sharks Fail in Captivity",
       "description": "One great white survived 198 days at Monterey Bay Aquarium, still the record. Here's why no aquarium can keep the ocean's most famous shark today.",
