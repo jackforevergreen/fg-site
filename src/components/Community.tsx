@@ -354,6 +354,9 @@ export default function CommunityStatsLocked({
             <div className="text-[2.5em]">Join</div>
             <div className="text-[2.5em]">Our</div>
             <div className="text-[2.5em]">Community</div>
+            <div className="mt-[0.6em] text-[0.9em] font-semibold text-primary">
+              A community for change
+            </div>
           </motion.h2>
 
           {/* Stat bubbles with explicit coordinates */}

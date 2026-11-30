@@ -14,9 +14,8 @@ const Index = () => {
       <Navigation />
       <Hero />
       <Community />
-      <AppShowcase />
-
       <YouTubePromo />
+      <AppShowcase />
       <Offset />
       <Business />
 
