@@ -16,18 +16,15 @@ type NavItem = {
 
 const navigationItems: NavItem[] = [
   { name: "Home", href: "/" },
-  { name: "Carbon Calculator", href: "/carbon-calculator" },
   { name: "Blog", href: "/post" },
   { name: "About", href: "/about" },
+  { name: "Carbon Calculator", href: "/carbon-calculator" },
   {
     name: "Carbon Credits",
     href: "/carboncredits",
     children: [
-      { name: "All Projects", href: "/projects" },
-      { name: "The Russas Project", href: "/projects#russas" },
-      { name: "Pamona Hydroelectric", href: "/projects#pamona" },
-      { name: "Quebec Sustainable Community", href: "/projects#canada" },
-      { name: "Colombia Biological Corridors", href: "/projects#colombia" },
+      { name: "What Are Carbon Credits?", href: "/carboncredits" },
+      { name: "All Our Projects", href: "/projects" },
     ],
   },
 ];
@@ -101,16 +98,12 @@ const Navigation = () => {
                     </a>
                     {/* Dropdown (pt-3 bridges the hover gap) */}
                     <div className="absolute right-0 top-full pt-3 invisible opacity-0 translate-y-1 group-hover:visible group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:visible group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150">
-                      <div className="w-72 rounded-xl border border-border bg-background shadow-lg py-2">
+                      <div className="w-64 rounded-xl border border-border bg-background shadow-lg py-2">
                         {item.children.map((child, j) => (
                           <a
                             key={j}
                             href={child.href}
-                            className={`block px-4 py-2 text-base hover:bg-primary/10 hover:text-primary ${
-                              j === 0
-                                ? "font-bold text-foreground border-b border-border mb-1 pb-3"
-                                : "font-medium text-muted-foreground"
-                            }`}
+                            className="block px-4 py-2 text-base font-semibold text-foreground hover:bg-primary/10 hover:text-primary"
                           >
                             {child.name}
                           </a>
