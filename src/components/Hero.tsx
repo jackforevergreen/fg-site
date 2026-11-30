@@ -1,7 +1,7 @@
 import heroBackground from "@/assets/hero-background.jpg";
 import { Button } from "@/components/ui/button";
 import { motion } from "framer-motion";
-import { Download, Users, ShoppingCart } from "lucide-react";
+import { Download, Users, ShoppingCart, Youtube } from "lucide-react";
 import { useSubscriberCount } from "@/lib/youtube/youtube-context";
 
 const fadeUp = {
@@ -83,7 +83,7 @@ const Hero = () => {
               >
                 <Download className="h-5 w-5" />
               </motion.div>
-              Download the App
+              Download Our App
             </motion.a>
           </Button>
           <Button
@@ -92,8 +92,16 @@ const Hero = () => {
             className="w-full sm:w-auto text-base sm:text-lg px-5 py-3 sm:px-6 sm:py-4"
             asChild
           >
-            <a href="/carboncredits" className="inline-flex items-center gap-2">
-              Offset Now
+            <a
+              href="https://www.youtube.com/@Forevergreenapp?sub_confirmation=1"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2"
+              data-analytics-event="youtube-subscribe"
+              data-analytics-source="hero-section"
+            >
+              <Youtube className="h-5 w-5" />
+              Subscribe on YouTube
             </a>
           </Button>
         </motion.div>

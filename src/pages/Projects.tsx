@@ -1,7 +1,8 @@
 import Navigation from "@/components/Navigation";
 import { motion } from "framer-motion";
 import { Droplet, ExternalLink, Sprout, Trees, Zap } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useEffect } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
 // Project main images
 import c1 from "@/assets/projects/c1.png";
@@ -40,10 +41,19 @@ import m3 from "@/assets/projects/m3.jpeg";
 
 const Projects = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+
+  // Scroll to the project named in the URL hash (e.g. /projects#pamona)
+  useEffect(() => {
+    if (!location.hash) return;
+    const el = document.getElementById(location.hash.slice(1));
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [location.hash]);
   const projects = [
     {
       id: 1,
       name: "The Russas Project",
+      anchor: "russas",
       type: "REDD+",
       icon: Trees,
       iconColor: "text-green-700",
@@ -70,6 +80,7 @@ const Projects = () => {
     {
       id: 2,
       name: "Pamona Hydroelectric",
+      anchor: "pamona",
       type: "Hydropower Carbon",
       icon: Droplet,
       iconColor: "text-blue-500",
@@ -96,6 +107,7 @@ const Projects = () => {
     {
       id: 3,
       name: "Quebec Sustainable Community",
+      anchor: "canada",
       type: "Energy and Waste",
       icon: Zap,
       iconColor: "text-yellow-500",
@@ -121,6 +133,7 @@ const Projects = () => {
     {
       id: 4,
       name: "Colombia Biological Corridors",
+      anchor: "colombia",
       type: "Forestry Restoration",
       icon: Sprout,
       iconColor: "text-green-600",
@@ -216,10 +229,11 @@ const Projects = () => {
           {projects.map((project, index) => (
             <motion.div
               key={project.id}
+              id={project.anchor}
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.6, delay: index * 0.1 }}
-              className="bg-card rounded-2xl border border-border overflow-hidden hover:border-primary/50 transition-all duration-300 hover:shadow-lg"
+              className="scroll-mt-24 bg-card rounded-2xl border border-border overflow-hidden hover:border-primary/50 transition-all duration-300 hover:shadow-lg"
             >
               {/* Project Header with Image */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 p-8 md:p-12">

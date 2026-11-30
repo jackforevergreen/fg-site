@@ -12,7 +12,6 @@ import CarbonCalculator from "./pages/CarbonCalculator";
 import Cart from "./pages/Cart";
 import Certificates from "./pages/Certificates";
 import CheckoutSuccess from "./pages/CheckoutSuccess";
-import Courses from "./pages/Courses";
 import Faq from "./pages/Faq";
 import Flightad from "./pages/flightad";
 import Flightadv2 from "./pages/flightadv2";
@@ -49,7 +48,6 @@ const App = () => (
               <Route path="/subscriptions" element={<Subscriptions />} />
               {/* Blog Routes */}
               {blogRoutes}
-              <Route path="/course" element={<Courses />} />
               <Route path="/about" element={<About />} />
               <Route path="/carbon-calculator" element={<CarbonCalculator />} />
               <Route path="/profile" element={<Profile />} />
