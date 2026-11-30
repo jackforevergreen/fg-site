@@ -11,6 +11,8 @@ import About from "./pages/About";
 import CarbonCalculator from "./pages/CarbonCalculator";
 import Cart from "./pages/Cart";
 import Certificates from "./pages/Certificates";
+import Courses from "./pages/Courses";
+import Blog from "./pages/Blog";
 import CheckoutSuccess from "./pages/CheckoutSuccess";
 import Faq from "./pages/Faq";
 import Flightad from "./pages/flightad";
@@ -18,7 +20,6 @@ import Flightadv2 from "./pages/flightadv2";
 
 import Flights from "./pages/Flights";
 import Index from "./pages/Index";
-import Learn from "./pages/Learn";
 import NotFound from "./pages/NotFound";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
 import Profile from "./pages/Profile";
@@ -48,6 +49,7 @@ const App = () => (
               <Route path="/subscriptions" element={<Subscriptions />} />
               {/* Blog Routes */}
               {blogRoutes}
+              <Route path="/course" element={<Courses />} />
               <Route path="/about" element={<About />} />
               <Route path="/carbon-calculator" element={<CarbonCalculator />} />
               <Route path="/profile" element={<Profile />} />
@@ -62,7 +64,7 @@ const App = () => (
               <Route path="/faq" element={<Faq />} />
               <Route path="/methodology" element={<Methodology />} />
               <Route path="/users" element={<Users />} />
-              <Route path="/learn" element={<Learn />} />
+              <Route path="/learn" element={<Blog />} />
               <Route path="*" element={<NotFound />} />
               <Route path="/flightad" element={<Flightad />} />
               <Route path="/flightadv2" element={<Flightadv2 />} />
