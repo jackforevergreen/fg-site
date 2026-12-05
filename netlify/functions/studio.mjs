@@ -1,0 +1,383 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { FieldPath, getFirestore } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
+import { z } from 'zod';
+import {
+  approved, changed, copy, currentApproval, editable, ensure, hash, id, imageBytes, imageInput,
+  MAX_BATCH, photo, platform, StudioError, submission, submittedImage, version, warnings,
+} from '../studio/model.mjs';
+import { createPost, getPost, uploadMedia } from '../studio/postonce.mjs';
+
+const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
+const json = (data, status = 200) => Response.json(data, { status, headers });
+const revisionKind = z.enum(['caption', 'image']);
+const instructions = z.string().trim().max(3000);
+const checkedPost = z.object({ id, version });
+const dotRoutes = {
+  submit: 'dot-submit', revisions: 'dot-revisions', resolve: 'dot-resolve', image: 'dot-image',
+};
+const livePublishing = () => process.env.STUDIO_LIVE_PUBLISHING === 'true';
+const fingerprintFor = post => hash(post.image.path, post.caption, [...new Set(post.hashtags)].sort());
+const terminal = new Set(['published', 'failed', 'skipped', 'cancelled']);
+
+function initialize() {
+  const credentials = process.env.STUDIO_FIREBASE_SERVICE_ACCOUNT;
+  const storageBucket = process.env.STUDIO_STORAGE_BUCKET;
+  ensure(credentials && storageBucket, 503, 'Studio Firebase is not configured.');
+  return getApps()[0] ?? initializeApp({ credential: cert(JSON.parse(credentials)), storageBucket });
+}
+
+function bearer(request) {
+  const token = /^Bearer (\S+)$/i.exec(request.headers.get('Authorization') ?? '')?.[1];
+  ensure(token, 401, 'Authorization required.');
+  return token;
+}
+
+function authorizeDot(request) {
+  const configured = process.env.STUDIO_DOT_TOKEN;
+  ensure(configured?.length >= 32, 503, 'Dot access is not configured.');
+  const digest = value => createHash('sha256').update(value).digest();
+  ensure(timingSafeEqual(digest(configured), digest(bearer(request))), 401, 'Invalid Dot token.');
+}
+
+async function authorizeAdmin(request, app) {
+  const token = bearer(request);
+  const user = await getAuth(app).verifyIdToken(token, true).catch(() => null);
+  ensure(user, 401, 'Sign in again to continue.');
+  ensure(user.studioAdmin === true, 403, 'This account does not have Studio access.');
+  return user.uid;
+}
+
+async function body(request, schema) {
+  ensure(request.headers.get('Content-Type')?.startsWith('application/json'), 415, 'Use application/json.');
+  const raw = await request.text();
+  ensure(raw.length <= 5_900_000, 413, 'Request is too large.');
+  const parsed = await Promise.resolve().then(() => JSON.parse(raw)).catch(() => null);
+  return schema.parse(parsed);
+}
+
+function data(snapshot) {
+  ensure(snapshot.exists, 404, 'Record not found.');
+  return snapshot.data();
+}
+
+async function storeImage(bucket, input) {
+  const bytes = imageBytes(input);
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const path = `studio/images/${digest}`;
+  await bucket.file(path).save(bytes, {
+    resumable: false,
+    metadata: { contentType: input.type, cacheControl: 'private, no-store' },
+    preconditionOpts: { ifGenerationMatch: 0 },
+  }).catch(error => {
+    if (Number(error.code) !== 412) throw error;
+  });
+  return { path, type: input.type };
+}
+
+async function readImage(bucket, image) {
+  const [bytes] = await bucket.file(image.path).download();
+  return new Response(bytes, { headers: { ...headers, 'Content-Type': image.type } });
+}
+
+function audit(db, tx, postId, uid, type, fields) {
+  tx.create(db.collection('studioAudit').doc(), { postId, uid, type, at: Date.now(), ...fields });
+}
+
+async function reserveFingerprint(db, tx, postId, post) {
+  const fingerprint = db.collection('studioFingerprints').doc(fingerprintFor(post));
+  const record = await tx.get(fingerprint);
+  ensure(!record.exists || record.get('postId') === postId, 409, 'This photo and copy already belong to another post.');
+  if (!record.exists) tx.create(fingerprint, { postId });
+}
+
+async function submit(db, bucket, request) {
+  const input = await body(request, submission);
+  const { sourceId, batchId, batchName, platforms, warnings: flags, caption, hashtags } = input;
+  const image = await storeImage(bucket, await submittedImage(input));
+  const fingerprint = fingerprintFor({ image, caption, hashtags });
+  const submissionHash = hash(fingerprint, batchId, batchName, flags, platforms, hashtags);
+  const posts = db.collection('studioPosts');
+  const postRef = posts.doc(hash('dot', sourceId));
+  const duplicateRef = db.collection('studioFingerprints').doc(fingerprint);
+  const batchRef = db.collection('studioBatches').doc(batchId);
+  const result = await db.runTransaction(async tx => {
+    const [existing, duplicate, batch] = await tx.getAll(postRef, duplicateRef, batchRef);
+    if (existing.exists) {
+      ensure(existing.get('submissionHash') === submissionHash, 409, 'This source ID already has a different submission.');
+      return { id: postRef.id, duplicate: true };
+    }
+    ensure(!duplicate.exists, 409, 'This photo and copy have already been submitted.');
+    const count = batch.get('count') ?? 0;
+    ensure(count < MAX_BATCH, 409, 'This batch already contains 100 posts.');
+    ensure(!batch.exists || batch.get('name') === batchName, 409, 'This batch ID already has a different name.');
+    const now = Date.now();
+    tx.set(batchRef, { name: batchName, count: count + 1, updatedAt: now });
+    tx.create(postRef, {
+      batchId, sourceId, submissionHash, caption, hashtags, image, warnings: flags, platforms, order: count,
+      createdAt: now, state: 'review', version: 1, approval: null, pending: null, publications: {},
+    });
+    tx.create(duplicateRef, { postId: postRef.id });
+    return { id: postRef.id, duplicate: false };
+  });
+  return json(result, result.duplicate ? 200 : 201);
+}
+
+async function resolveRevision(db, bucket, request) {
+  const input = await body(request, z.discriminatedUnion('kind', [
+    copy.extend({ kind: z.literal('caption'), requestId: id, warnings }),
+    z.object({ kind: z.literal('image'), requestId: id, ...imageInput, warnings }),
+  ]));
+  const revisionRef = db.collection('studioRevisions').doc(input.requestId);
+  const revision = data(await revisionRef.get());
+  ensure(revision.kind === input.kind, 409, 'Revision kind does not match.');
+  const fields = input.kind === 'caption' ? copy.parse(input) : { image: await storeImage(bucket, await submittedImage(input)) };
+  const resultHash = hash(fields, input.warnings);
+  await db.runTransaction(async tx => {
+    const latest = data(await tx.get(revisionRef));
+    if (latest.state === 'completed') {
+      ensure(latest.resultHash === resultHash, 409, 'This revision already has a different result.');
+      return;
+    }
+    const postRef = db.collection('studioPosts').doc(latest.postId);
+    const post = data(await tx.get(postRef));
+    ensure(latest.state === 'pending' && post.pending?.id === revisionRef.id, 409, 'This revision is no longer pending.');
+    editable(post, latest.version);
+    await reserveFingerprint(db, tx, postRef.id, { ...post, ...fields });
+    tx.update(postRef, changed(post, { ...fields, warnings: input.warnings }));
+    tx.update(revisionRef, { state: 'completed', completedAt: Date.now(), resultHash });
+    audit(db, tx, postRef.id, 'dot', 'revision-completed', { version: post.version + 1, requestId: revisionRef.id });
+  });
+  return json({ ok: true });
+}
+
+const mutation = z.discriminatedUnion('operation', [
+  checkedPost.merge(copy).extend({ operation: z.literal('save') }),
+  checkedPost.merge(copy).extend({ operation: z.literal('approve') }),
+  checkedPost.extend({ operation: z.literal('replace'), image: photo }),
+  checkedPost.extend({ operation: z.literal('skip') }),
+  checkedPost.extend({ operation: z.literal('restore') }),
+  checkedPost.extend({ operation: z.literal('cancel-revision') }),
+  checkedPost.extend({
+    operation: z.literal('request'), kind: revisionKind, instructions, brandingAuthorized: z.boolean(),
+  }),
+  checkedPost.extend({ operation: z.literal('manual-published') }),
+]);
+
+async function mutatePost(db, bucket, request, uid) {
+  const input = await body(request, mutation);
+  const ref = db.collection('studioPosts').doc(input.id);
+  const revisionRef = db.collection('studioRevisions').doc();
+  const image = input.operation === 'replace' ? await storeImage(bucket, input.image) : null;
+  await db.runTransaction(async tx => {
+    const post = data(await tx.get(ref));
+    if (input.operation !== 'manual-published') editable(post, input.version);
+    let update;
+    switch (input.operation) {
+      case 'save':
+      case 'approve': {
+        const fields = copy.parse(input);
+        const copyChanged = post.caption !== fields.caption || JSON.stringify(post.hashtags) !== JSON.stringify(fields.hashtags);
+        update = copyChanged ? changed(post, fields) : {};
+        if (input.operation === 'approve') {
+          update = { ...update, ...approved({ ...post, ...update }, uid, Date.now()) };
+        }
+        break;
+      }
+      case 'replace':
+        update = changed(post, { image, warnings: { ...post.warnings, attribution: [...post.warnings.attribution.slice(0, 19), 'Confirm usage rights and credit for the replacement image.'] } });
+        break;
+      case 'skip':
+        update = { ...changed(post, {}), state: 'skipped' };
+        break;
+      case 'restore':
+        ensure(post.state === 'skipped', 409, 'This post has not been skipped.');
+        update = changed(post, {});
+        break;
+      case 'cancel-revision':
+        ensure(post.pending, 409, 'There is no open revision request.');
+        update = changed(post, {});
+        break;
+      case 'request': {
+        ensure(!post.pending && post.state !== 'skipped', 409, 'Restore the post or resolve its open revision first.');
+        ensure(input.kind !== 'image' || input.instructions, 400, 'Describe the requested image edit.');
+        update = changed(post, {
+          pending: { id: revisionRef.id, kind: input.kind, instructions: input.instructions },
+        });
+        tx.create(revisionRef, {
+          postId: ref.id, version: update.version, kind: input.kind, instructions: input.instructions,
+          brandingAuthorized: input.kind === 'image' && input.brandingAuthorized,
+          caption: post.caption, hashtags: post.hashtags, warnings: post.warnings, image: post.image,
+          state: 'pending', requestedBy: uid, createdAt: Date.now(),
+        });
+        break;
+      }
+      case 'manual-published':
+        currentApproval(post, input.version);
+        ensure(post.publications['youtube-community']?.state === 'manual-ready', 409, 'This post is not in the manual queue.');
+        update = { publications: { ...post.publications, 'youtube-community': { state: 'published', at: Date.now(), uid } } };
+        break;
+    }
+    if (!Object.keys(update).length) return;
+    if ('caption' in update || 'image' in update) {
+      await reserveFingerprint(db, tx, ref.id, { ...post, ...update });
+    }
+    if (post.pending && update.pending === null) {
+      tx.update(db.collection('studioRevisions').doc(post.pending.id), { state: 'cancelled', cancelledAt: Date.now() });
+    }
+    tx.update(ref, update);
+    audit(db, tx, ref.id, uid, input.operation, { version: update.version ?? post.version });
+  });
+  return json({ ok: true });
+}
+
+async function approveBatch(db, request, uid) {
+  const input = await body(request, z.object({ batchId: id, posts: z.array(checkedPost).min(1).max(MAX_BATCH) }));
+  const posts = db.collection('studioPosts');
+  const expected = new Map(input.posts.map(post => [post.id, post.version]));
+  await db.runTransaction(async tx => {
+    const batch = await tx.get(posts.where('batchId', '==', input.batchId));
+    const reviewable = batch.docs.filter(doc => doc.get('state') === 'review' && !doc.get('pending'));
+    ensure(reviewable.length === expected.size && reviewable.every(doc => doc.get('version') === expected.get(doc.id)),
+      409, 'This batch changed. Refresh before approving it.');
+    for (const doc of reviewable) {
+      tx.update(doc.ref, approved(doc.data(), uid, Date.now()));
+      audit(db, tx, doc.id, uid, 'batch-approve', { version: doc.get('version') });
+    }
+  });
+  return json({ ok: true });
+}
+
+async function publish(db, bucket, request) {
+  const input = await body(request, checkedPost.extend({ platform, refresh: z.boolean().default(false) }));
+  ensure(input.refresh || livePublishing(), 403, 'Live publishing is disabled.');
+  ensure(input.platform !== 'youtube-community', 400, 'YouTube Community uses the manual queue.');
+  const ref = db.collection('studioPosts').doc(input.id);
+  const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
+  const post = await db.runTransaction(async tx => {
+    const post = data(await tx.get(ref));
+    currentApproval(post, input.version);
+    ensure(post.platforms.includes(input.platform), 400, 'This platform is not selected for this post.');
+    const previous = post.publications[input.platform];
+    if (previous?.remoteId) return post;
+    ensure(!input.refresh, 409, 'This delivery has no PostOnce ID yet.');
+    const account = previous?.account ?? accounts[input.platform];
+    ensure(typeof account === 'string' && account && process.env.STUDIO_POSTONCE_API_KEY, 503, 'Configure the PostOnce account and API key first.');
+    const publication = previous ?? { state: 'sending', account };
+    if (!previous) tx.update(ref, new FieldPath('publications', input.platform), publication);
+    return { ...post, publications: { ...post.publications, [input.platform]: publication } };
+  });
+  let delivery = post.publications[input.platform];
+  if (terminal.has(delivery.state)) return json({ ok: true });
+  if (!delivery.remoteId && !delivery.mediaUrl) {
+    const [bytes] = await bucket.file(post.image.path).download();
+    const mediaUrl = await uploadMedia(post.image, bytes);
+    delivery = await db.runTransaction(async tx => {
+      const saved = data(await tx.get(ref)).publications[input.platform];
+      if (saved.mediaUrl) return saved;
+      const update = { ...saved, mediaUrl };
+      tx.update(ref, new FieldPath('publications', input.platform), update);
+      return update;
+    });
+  }
+  const content = [post.caption, post.hashtags.join(' ')].filter(Boolean).join('\n\n');
+  const key = hash('studio-post', input.id, input.version, input.platform);
+  const remote = delivery.remoteId ? await getPost(delivery.remoteId) : await createPost(key, delivery.account, content, delivery.mediaUrl);
+  ensure(typeof remote?.id === 'string' && remote.id, 502, 'PostOnce returned no delivery identifier.');
+  const target = remote.targets?.find(target => target.account_id === delivery.account);
+  await db.runTransaction(async tx => {
+    const saved = data(await tx.get(ref)).publications[input.platform];
+    if (terminal.has(saved.state)) return;
+    tx.update(ref, new FieldPath('publications', input.platform), {
+      ...saved, state: target?.status ?? 'processing', remoteId: remote.id,
+    });
+  });
+  return json({ ok: true });
+}
+
+const adminActions = {
+  'GET batches': async ({ db, params }) => {
+    let query = db.collection('studioBatches').orderBy(FieldPath.documentId()).limit(51);
+    if (params.has('after')) query = query.startAfter(id.parse(params.get('after')));
+    const page = (await query.get()).docs;
+    return json({ items: page.slice(0, 50).map(doc => ({ id: doc.id, ...doc.data() })), next: page.length > 50 ? page[49].id : null });
+  },
+  'GET posts': async ({ db, params }) => {
+    const batchId = id.parse(params.get('batchId'));
+    const snapshot = await db.collection('studioPosts').where('batchId', '==', batchId).get();
+    return json(snapshot.docs.map(doc => {
+      const post = doc.data();
+      return {
+        id: doc.id, order: post.order, caption: post.caption, hashtags: post.hashtags,
+        warnings: post.warnings, platforms: post.platforms, livePublishing: livePublishing(), state: post.state, version: post.version, pending: post.pending,
+        publications: Object.fromEntries(Object.entries(post.publications).map(([key, value]) => [key, { state: value.state, remoteId: value.remoteId }])),
+      };
+    }).sort((a, b) => a.order - b.order));
+  },
+  'GET manual-queue': async ({ db, params }) => {
+    let query = db.collection('studioPosts').where('publications.youtube-community.state', '==', 'manual-ready')
+      .orderBy(FieldPath.documentId()).limit(51);
+    if (params.has('after')) query = query.startAfter(id.parse(params.get('after')));
+    const page = (await query.get()).docs;
+    return json({
+      items: page.slice(0, 50).map(doc => ({
+        id: doc.id, batchId: doc.get('batchId'), caption: doc.get('caption'),
+      })),
+      next: page.length > 50 ? page[49].id : null,
+    });
+  },
+  'GET image': async ({ db, bucket, params }) => {
+    const post = data(await db.collection('studioPosts').doc(id.parse(params.get('id'))).get());
+    ensure(String(post.version) === params.get('version'), 409, 'Refresh to view the current image.');
+    return readImage(bucket, post.image);
+  },
+  'POST mutate': ({ db, bucket, request, uid }) => mutatePost(db, bucket, request, uid),
+  'POST approve-batch': ({ db, request, uid }) => approveBatch(db, request, uid),
+  'POST publish': ({ db, bucket, request }) => publish(db, bucket, request),
+};
+
+const dotActions = {
+  'POST dot-submit': ({ db, bucket, request }) => submit(db, bucket, request),
+  'POST dot-resolve': ({ db, bucket, request }) => resolveRevision(db, bucket, request),
+  'GET dot-revisions': async ({ db, params }) => {
+    let query = db.collection('studioRevisions').where('state', '==', 'pending').orderBy(FieldPath.documentId()).limit(51);
+    if (params.has('after')) query = query.startAfter(id.parse(params.get('after')));
+    const page = (await query.get()).docs;
+    return json({
+      items: page.slice(0, 50).map(doc => {
+        const { image, requestedBy, ...revision } = doc.data();
+        return { id: doc.id, ...revision, imageUrl: `/api/studio/dot/image?id=${doc.id}` };
+      }),
+      next: page.length > 50 ? page[49].id : null,
+    });
+  },
+  'GET dot-image': async ({ db, bucket, params }) => {
+    const revision = data(await db.collection('studioRevisions').doc(id.parse(params.get('id'))).get());
+    ensure(revision.state === 'pending', 404, 'Pending revision not found.');
+    return readImage(bucket, revision.image);
+  },
+};
+
+export default async function handler(request) {
+  try {
+    const url = new URL(request.url);
+    const params = url.searchParams;
+    const dotRoute = /^\/api\/studio\/dot\/([a-z]+)$/.exec(url.pathname)?.[1];
+    const action = dotRoute && Object.hasOwn(dotRoutes, dotRoute) ? dotRoutes[dotRoute] : params.get('action');
+    const key = `${request.method} ${action}`;
+    const dot = Object.hasOwn(dotActions, key);
+    ensure(dot || Object.hasOwn(adminActions, key), 404, 'Studio endpoint not found.');
+    if (dot) authorizeDot(request);
+    const app = initialize();
+    const uid = dot ? 'dot' : await authorizeAdmin(request, app);
+    const run = dot ? dotActions[key] : adminActions[key];
+    return await run({ request, params, uid, db: getFirestore(app), bucket: getStorage(app).bucket() });
+  } catch (error) {
+    if (error instanceof StudioError) return json({ error: error.message }, error.status);
+    if (error instanceof z.ZodError) return json({ error: `Invalid request field: ${error.issues[0]?.path.join('.') || 'body'}.` }, 400);
+    console.error('Studio request failed', { name: error?.name, code: error?.code });
+    return json({ error: 'Studio could not complete the request. Try again or contact the site administrator.' }, 500);
+  }
+}

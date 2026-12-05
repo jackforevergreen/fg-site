@@ -50,6 +50,7 @@
     "dotenv": "^17.2.3",
     "embla-carousel-react": "^8.3.0",
     "firebase": "^12.4.0",
+    "firebase-admin": "^13.10.0",
     "framer-motion": "^12.23.12",
     "input-otp": "^1.2.4",
     "lucide-react": "^0.462.0",

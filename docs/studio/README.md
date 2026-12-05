@@ -1,0 +1,67 @@
+# Forevergreen Studio
+
+Studio lives at `/admin/content`. Netlify serves the existing React application and routes Studio API requests to one function. Firebase Auth handles Google sign-in, Firestore stores batches, posts, revision requests and approval history, and a private Firebase Storage bucket holds original and replacement photos.
+
+## Configure a deploy preview
+
+1. Start with a staging Firebase project. Enable Google sign-in, create the Firestore database, and add the Netlify preview hostname to Firebase Authentication’s authorized domains. Add the production hostname when deploying there. Set the existing `VITE_FIREBASE_*` configuration values to match the Firebase project. These web configuration values are public. Use a staging project to keep preview traffic away from production site data.
+2. Create a dedicated Firebase Storage bucket for Studio in that Firebase project. Enable uniform bucket-level access and public access prevention. Apply [the deny-all Storage rules](storage.rules) to that dedicated bucket. If reusing an existing bucket, merge equivalent restrictions for `/studio/**` and verify that no overlapping rule grants access. Firebase rules add permissions across matching rules, so a deny rule cannot override another matching allow. Studio uses the server SDK to read and write photos and never creates Firebase download tokens. The repository’s existing Firestore rules deny client access to the Studio collections. Verify deployed Firestore rules still deny client access to every `studio*` collection.
+3. Create a dedicated server service account for the Netlify function. Grant its required Firebase Authentication admin access for token verification and revocation checks, Firestore data access (for example, Cloud Datastore User), and Storage Object User on the Studio bucket only. Store the service account JSON as a Netlify **Functions** environment variable. Scope credentials to the environments where Studio should work.
+4. Have each reviewer sign in with Google once. Look up their UID in Firebase Authentication and set the custom claim `studioAdmin: true` from a trusted machine with Firebase Admin credentials. Preserve the user’s other claims:
+
+   ```js
+   const user = await firebaseAuth.getUser(uid);
+   await firebaseAuth.setCustomUserClaims(uid, { ...user.customClaims, studioAdmin: true });
+   ```
+
+   The reviewer signs out and back in to pick up the claim. To remove access, remove the claim and call `firebaseAuth.revokeRefreshTokens(uid)`. The server verifies revocation on every admin request.
+5. Generate a random Dot token, for example with `openssl rand -hex 32`. Store it in Netlify and in Dot’s authentication settings. Keep Studio and Dot credentials out of build-scoped and `VITE_*` variables, Git, client code, and chat instructions. Deploy the branch as a Netlify Deploy Preview, then open `/admin/content` using an authorized account.
+
+| Netlify Functions variable | Value |
+| --- | --- |
+| `STUDIO_FIREBASE_SERVICE_ACCOUNT` | JSON for the Firebase service account |
+| `STUDIO_STORAGE_BUCKET` | Dedicated bucket name, without `gs://` |
+| `STUDIO_DOT_TOKEN` | Random bearer token, at least 32 characters |
+| `STUDIO_LIVE_PUBLISHING` | Leave unset or set to `false` |
+| `STUDIO_POSTONCE_API_KEY` | Optional until live publishing is authorized. Server-side PostOnce Public API credential |
+| `STUDIO_POSTONCE_ACCOUNTS` | Optional until live publishing is authorized. JSON mapping a platform name to its PostOnce account ID, for example `{"instagram":"account-id"}` |
+
+Keep the preview and production live flag disabled for this rollout. Approval and batch approval only record review decisions and add approved YouTube Community posts to the manual queue. When live publishing is separately authorized, configure a distinct connected PostOnce account ID for each platform and verify the mapping against PostOnce’s account list. An explicit **Send to PostOnce** then uploads the approved image to PostOnce and creates one delivery for the selected platform. PostOnce makes its uploaded copy available at a public media URL. **Check status** reads that delivery’s latest state. A send with an uncertain response can be resumed with the same provider idempotency key and unchanged payload. For a provider-confirmed terminal failure, inspect the delivery in PostOnce before taking any corrective action. Studio locks content after any delivery starts or YouTube Community is marked published.
+
+## Connect Dot
+
+Replace the placeholder server URL in [dot-actions.yaml](dot-actions.yaml), import it into the GPT’s Actions configuration, and set authentication to **API Key → Bearer** using the Dot token. The Actions file supports ChatGPT file attachments via `openaiFileIdRefs`. The server fetches only the documented ChatGPT file host, caps downloads at 4 MiB, and stores images privately. An HTTP integration can instead send `"image":{"type":"image/jpeg","base64":"…"}`. Use either a file attachment or inline image per request. Supported images are JPEG, PNG, and WebP.
+
+| Method and path | Behavior |
+| --- | --- |
+| `POST /api/studio/dot/submit` | Send `sourceId`, `batchId`, `batchName`, `caption`, `hashtags`, `platforms`, `warnings`, and a photo. Use stable source and batch IDs. A batch holds up to 100 posts. An identical retry returns the existing post. Duplicate photo and copy pairs are rejected across batches. |
+| `GET /api/studio/dot/revisions` | List pending requests, with original copy, instructions, warnings and an authenticated image path. Follow `next` with `?after=...` for additional pages. |
+| `GET /api/studio/dot/image?id=REQUEST_ID` | Download the original private image for a pending revision using the Dot bearer token. This binary endpoint is intended for an authenticated HTTP client. In a GPT chat, use the original attachment or provide the image to Dot in that chat. |
+| `POST /api/studio/dot/resolve` | Send `requestId`, `kind`, and updated `warnings`. For `caption`, provide `caption` and `hashtags`. For `image`, provide the replacement photo. |
+
+Supply `warnings: { "factual": [], "attribution": [] }` with specific issues in the appropriate arrays. Ask Dot to flag unsupported claims, missing credits and unclear usage rights. Caption regeneration and image edits run through Dot’s request and response workflow. Dot should honor `brandingAuthorized` before changing branding and wait for the reviewer to approve the revised version. Reviewers can refresh Studio to see completed revisions. Dot’s token has no approval, administration or publishing authority.
+
+## Local checks
+
+```sh
+npm ci
+npm run build
+npx tsc -p tsconfig.app.json --noEmit
+```
+
+Use `netlify dev` for the deployed API routing when local Firebase and Netlify settings are available. Before enabling Studio on the public site, verify Google sign-in and denial for a normal Firebase account, then submit a disposable test image to the staging host. Review it, request a revision, confirm the revised version needs a new approval, and inspect the YouTube Community queue. Leave live publishing disabled throughout the smoke test.
+
+Run the integration test using the Firebase CLI and Java. Use two terminals:
+
+```sh
+npx firebase-tools emulators:start --config tests/studio-firebase.json --project demo-forevergreen-studio --only auth,firestore,storage
+```
+
+```sh
+FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 \
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8089 \
+FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199 \
+node tests/studio-emulator.mjs
+```
+
+The test uses a synthetic one-pixel image, disposable Firebase accounts and a mocked PostOnce API.

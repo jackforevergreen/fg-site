@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { YouTubeProvider } from "@/lib/youtube/youtube-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import Methodology from "./components/Methodology";
 import Users from "./components/users";
@@ -30,6 +31,8 @@ import { blogRoutes } from "./routes/blogRoutes";
 
 import DTH from "./pages/Wholesale";
 
+const ContentStudio = lazy(() => import("./pages/studio/ContentStudio"));
+
 const queryClient = new QueryClient();
 
 const App = () => (
@@ -41,6 +44,7 @@ const App = () => (
           <Sonner />
           <BrowserRouter>
             <Routes>
+              <Route path="/admin/content" element={<Suspense fallback={<p className="p-6">Loading Studio…</p>}><ContentStudio /></Suspense>} />
               <Route path="/" element={<Index />} />
               <Route path="/carboncredits" element={<CarbonCredis />} />
               <Route path="/cart" element={<Cart />} />

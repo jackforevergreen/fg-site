@@ -1,0 +1,192 @@
+// Run against disposable Firebase Auth, Firestore and Storage emulators.
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
+import handler from '../netlify/functions/studio.mjs';
+
+for (const key of ['FIREBASE_AUTH_EMULATOR_HOST', 'FIRESTORE_EMULATOR_HOST', 'FIREBASE_STORAGE_EMULATOR_HOST']) {
+  assert.match(process.env[key] || '', /^(localhost|127\.0\.0\.1):\d+$/, `Set ${key} to a local emulator`);
+}
+const project = 'demo-forevergreen-studio';
+const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+process.env.STUDIO_FIREBASE_SERVICE_ACCOUNT = JSON.stringify({
+  projectId: project, clientEmail: `emulator@${project}.iam.gserviceaccount.com`,
+  privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+});
+process.env.STUDIO_STORAGE_BUCKET = `${project}.appspot.com`;
+process.env.STUDIO_DOT_TOKEN = randomUUID() + randomUUID();
+process.env.STUDIO_LIVE_PUBLISHING = 'false';
+
+const dot = process.env.STUDIO_DOT_TOKEN;
+let admin;
+let normal;
+const apiHost = `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1`;
+const runId = randomUUID();
+const image = {
+  type: 'image/png',
+  base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEvkAAAAASUVORK5CYII=',
+};
+const flags = { factual: ['Verify the claim.'], attribution: ['Confirm photo credit.'] };
+
+async function call(action, { method, token = admin, payload, params } = {}, status = 200) {
+  const query = new URLSearchParams(params);
+  const path = action.startsWith('/') ? action : `/api/studio?action=${action}`;
+  const url = `https://studio.example${path}${query.size ? (path.includes('?') ? '&' : '?') + query : ''}`;
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  const request = new Request(url, {
+    method: method || (payload ? 'POST' : 'GET'),
+    headers: { ...headers, ...(payload && { 'Content-Type': 'application/json' }) },
+    body: payload && JSON.stringify(payload),
+  });
+  const response = await handler(request);
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  if (response.headers.get('Content-Type') === 'image/png') {
+    assert.equal(response.status, status);
+    return Buffer.from(await response.arrayBuffer()).toString('base64');
+  }
+  const result = await response.json();
+  assert.equal(response.status, status, `${action}: ${JSON.stringify(result)}`);
+  return result;
+}
+
+async function emulatorAuth(method, payload) {
+  const response = await fetch(`${apiHost}/accounts:${method}?key=test`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, returnSecureToken: true }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(result.error));
+  return result;
+}
+
+const email = `review-${runId}@example.com`;
+const password = randomUUID();
+const account = await emulatorAuth('signUp', { email, password });
+normal = account.idToken;
+await call('batches', { token: '' }, 401);
+await call('batches', { token: normal }, 403);
+await getAuth().setCustomUserClaims(account.localId, { studioAdmin: true });
+admin = (await emulatorAuth('signInWithPassword', { email, password })).idToken;
+
+const batchId = `batch-${runId}`;
+const submit = payload => call('/api/studio/dot/submit', { token: dot, payload }, 201);
+const input = {
+  sourceId: `photo-${runId}`, batchId, batchName: 'Synthetic test batch',
+  caption: `Synthetic test photo ${runId}`, hashtags: ['#Forevergreen'],
+  image, warnings: flags, platforms: ['instagram', 'youtube-community'],
+};
+const first = await submit(input);
+assert.deepEqual(await call('/api/studio/dot/submit', { token: dot, payload: input }), { id: first.id, duplicate: true });
+await call('/api/studio/dot/submit', { token: dot, payload: { ...input, sourceId: `duplicate-${runId}` } }, 409);
+await call('batches', { token: dot }, 401);
+const second = await submit({ ...input, sourceId: `other-${runId}`, caption: `Second photo ${runId}` });
+const load = () => call('posts', { params: { batchId } });
+let posts = await load();
+assert.deepEqual(posts.map(post => post.id), [first.id, second.id]);
+assert.deepEqual(posts[0].warnings, flags);
+const asset = { id: first.id, version: '1' };
+await call('image', { token: normal, params: asset }, 403);
+assert.equal(await call('image', { params: asset }), image.base64);
+const db = getFirestore();
+const postDoc = await db.collection('studioPosts').doc(first.id).get();
+const photoPath = postDoc.get('image.path');
+const rawStorage = await fetch(`http://${process.env.FIREBASE_STORAGE_EMULATOR_HOST}/v0/b/${process.env.STUDIO_STORAGE_BUCKET}/o/${encodeURIComponent(photoPath)}?alt=media`);
+assert.ok([401, 403].includes(rawStorage.status), 'Direct Storage reads are denied');
+assert.equal((await getStorage().bucket().file(photoPath).getMetadata())[0].metadata?.firebaseStorageDownloadTokens, undefined);
+
+const mutate = (id, version, operation, fields, status = 200) =>
+  call('mutate', { payload: { id, version, operation, ...fields } }, status);
+await mutate(second.id, 1, 'save', { caption: input.caption, hashtags: input.hashtags }, 409);
+await mutate(second.id, 1, 'skip');
+await mutate(second.id, 2, 'restore');
+await mutate(first.id, 1, 'approve', { caption: input.caption, hashtags: input.hashtags });
+await call('publish', { payload: { id: first.id, version: 1, platform: 'instagram' } }, 403);
+assert.ok((await call('manual-queue')).items.some(post => post.id === first.id));
+
+await mutate(first.id, 1, 'request', { kind: 'image', instructions: 'Adjust authorized branding', brandingAuthorized: true });
+posts = await load();
+assert.equal(posts[0].state, 'review');
+assert.deepEqual(posts[0].publications, {});
+await call('image', { params: asset }, 409);
+const open = await call('/api/studio/dot/revisions', { token: dot });
+const revision = open.items.find(item => item.postId === first.id);
+assert.equal(revision.brandingAuthorized, true);
+const [revisionPath, revisionQuery] = revision.imageUrl.split('?');
+assert.equal(await call(revisionPath, { token: dot, params: new URLSearchParams(revisionQuery) }), image.base64);
+const result = { requestId: revision.id, kind: 'image', image, warnings: flags };
+await call('/api/studio/dot/resolve', { token: dot, payload: result });
+await call('/api/studio/dot/resolve', { token: dot, payload: result });
+await mutate(first.id, 2, 'approve', { caption: input.caption, hashtags: input.hashtags }, 409);
+
+await mutate(second.id, 3, 'request', { kind: 'caption', instructions: '', brandingAuthorized: false });
+const current = (await call('/api/studio/dot/revisions', { token: dot })).items.find(item => item.postId === second.id);
+await call('/api/studio/dot/resolve', {
+  token: dot, payload: { kind: 'caption', requestId: current.id, caption: `Revised caption ${runId}`, hashtags: [], warnings: flags },
+});
+posts = await load();
+const batchPayload = { batchId, posts: posts.map(({ id, version }) => ({ id, version })) };
+await call('approve-batch', { payload: { ...batchPayload, posts: [{ id: first.id, version: 2 }] } }, 409);
+await call('approve-batch', { payload: batchPayload });
+await mutate(first.id, 3, 'manual-published');
+await mutate(first.id, 3, 'manual-published', {}, 409);
+assert.equal((await load())[0].publications['youtube-community'].state, 'published');
+await mutate(first.id, 3, 'save', { caption: 'Locked copy', hashtags: [] }, 409);
+assert.ok((await db.collection('studioAudit').where('postId', '==', first.id).get()).size >= 5);
+console.log('Studio emulator workflow passed.');
+
+const realFetch = globalThis.fetch;
+const expectedContent = `Revised caption ${runId}`;
+const publishPayload = { id: second.id, version: 5, platform: 'instagram' };
+let uploadCount = 0;
+const attempts = [];
+globalThis.fetch = async (resource, options) => {
+  const url = new URL(resource);
+  if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return realFetch(resource, options);
+  if (url.origin === 'https://test.supabase.co') {
+    assert.equal(options.method, 'PUT');
+    assert.equal(Buffer.from(options.body).toString('base64'), image.base64);
+    uploadCount += 1;
+    return new Response(null, { status: 200 });
+  }
+  assert.equal(url.origin, 'https://postonce.to');
+  assert.equal(options.headers.Authorization, 'Bearer mock-postonce');
+  if (url.pathname.endsWith('/media/uploads')) {
+    return Response.json({ data: { media_id: 'media', upload: { signedUrl: 'https://test.supabase.co/mock' } } });
+  }
+  if (url.pathname.endsWith('/media/media')) {
+    return Response.json({ data: { public_url: 'https://test.supabase.co/photo' } });
+  }
+  if (url.pathname.endsWith('/posts')) {
+    attempts.push({ key: options.headers['Idempotency-Key'], body: options.body });
+    const payload = JSON.parse(options.body);
+    assert.equal(payload.content, expectedContent);
+    assert.deepEqual(payload.targets, [{ account_id: 'mock-account' }]);
+    if (attempts.length === 1) return new Response(null, { status: 504 });
+    return Response.json({ data: { id: 'remote-post', targets: [{ account_id: 'mock-account', status: 'submitted' }] } });
+  }
+  assert.ok(url.pathname.endsWith('/posts/remote-post'));
+  return Response.json({ data: { id: 'remote-post', targets: [{ account_id: 'mock-account', status: 'published' }] } });
+};
+
+try {
+  process.env.STUDIO_POSTONCE_API_KEY = 'mock-postonce';
+  process.env.STUDIO_POSTONCE_ACCOUNTS = JSON.stringify({ instagram: 'mock-account' });
+  process.env.STUDIO_LIVE_PUBLISHING = 'true';
+  await call('publish', { payload: publishPayload }, 502);
+  await call('publish', { payload: publishPayload });
+  assert.equal(uploadCount, 1);
+  assert.ok(attempts[0].key);
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal((await load())[1].publications.instagram.state, 'submitted');
+  process.env.STUDIO_LIVE_PUBLISHING = 'false';
+  await call('publish', { payload: { ...publishPayload, refresh: true } });
+  const delivery = (await load())[1].publications;
+  assert.equal(delivery.instagram.state, 'published');
+  assert.equal(delivery['youtube-community'].state, 'manual-ready');
+  console.log('Studio mocked PostOnce retry and per-platform delivery passed.');
+} finally {
+  globalThis.fetch = realFetch;
+  process.env.STUDIO_LIVE_PUBLISHING = 'false';
+}
