@@ -2,6 +2,10 @@
   command = "bun run build"
   publish = "dist"
 
+[functions]
+  node_bundler = "esbuild"
+  external_node_modules = ["firebase-admin"]
+
 # Configure secrets scanning
 # Firebase client-side config values are safe to expose in bundled JS
 # They are protected by Firebase Security Rules, not by hiding the keys
@@ -54,6 +58,21 @@
   from = "/courses"
   to = "/course"
   status = 301
+
+[[redirects]]
+  from = "/api/studio"
+  to = "/.netlify/functions/studio"
+  status = 200
+
+[[redirects]]
+  from = "/api/studio/dot/:operation"
+  to = "/.netlify/functions/studio?action=dot-:operation"
+  status = 200
+
+[[headers]]
+  for = "/admin/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
 
 # SPA fallback - MUST BE LAST
 [[redirects]]
