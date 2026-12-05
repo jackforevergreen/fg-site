@@ -12,7 +12,8 @@ export type Post = {
   warnings: { factual: string[]; attribution: string[] };
   platforms: string[];
   livePublishing: boolean;
-  publications: Record<string, { state: string; remoteId?: string }>;
+  youtubeBrowser: boolean;
+  publications: Record<string, { state: string; remoteId?: string; url?: string }>;
   pending: { kind: "caption" | "image"; instructions: string } | null;
 };
 

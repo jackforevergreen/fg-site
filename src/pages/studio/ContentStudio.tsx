@@ -18,7 +18,7 @@ const platformNames: Record<string, string> = {
 };
 const labels: Record<string, string> = {
   review: "In review", approved: "Approved", skipped: "Skipped", "manual-ready": "Ready for manual publishing",
-  sending: "Send started", published: "Published", processing: "Processing", pending: "Pending",
+  "browser-queued": "Queued for YouTube browser", "browser-claimed": "YouTube browser job claimed", sending: "Send started", published: "Published", processing: "Processing", pending: "Pending",
   submitted: "Submitted", failed: "Failed", cancelled: "Cancelled", scheduled: "Scheduled",
 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
@@ -111,7 +111,14 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
   const [revision, setRevision] = useState<"caption" | "image" | null>(null);
   const [instructions, setInstructions] = useState("");
   const [branding, setBranding] = useState(false);
+  const [destinations, setDestinations] = useState(post.platforms);
   const dirty = draft.caption !== post.caption || draft.tags !== post.hashtags.join(" ");
+  const destinationDirty = [...destinations].sort().join() !== [...post.platforms].sort().join();
+  const ready = post.platforms.filter(name => {
+    const status = post.publications[name];
+    if (name === "youtube-community") return post.youtubeBrowser && status?.state === "manual-ready";
+    return !status?.remoteId && !["published", "failed", "skipped", "cancelled"].includes(status?.state);
+  });
   const locked = Object.values(post.publications).some(item => item.state !== "manual-ready");
   const disabled = busy || locked || post.state === "skipped";
   const identity = { id: post.id, version: post.version };
@@ -127,6 +134,18 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
   function requestRevision(event: FormEvent) {
     event.preventDefault();
     if (revision) void mutate("request", { kind: revision, instructions, brandingAuthorized: branding }, "Revision requested from Dot.");
+  }
+
+  function postNow() {
+    if (!window.confirm(`Start publishing this approved post to ${ready.map(name => platformNames[name] || name).join(", ")}?`)) return;
+    void run(async () => {
+      const response = await studioRequest(user, "publish-now", {}, identity);
+      const result: { failed: string[] } = await response.json();
+      await reload();
+      if (result.failed.length) {
+        throw new Error(`These PostOnce destinations need attention: ${result.failed.map(name => platformNames[name] || name).join(", ")}.`);
+      }
+    }, "Publishing started. Check delivery status below.");
   }
 
   function delivery(platform: string, refresh: boolean) {
@@ -212,6 +231,21 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
       </section>
       <section className="rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-5" aria-label="Publication status">
         <h2 className="mb-2 font-bold">Publishing</h2>
+        {post.state !== "skipped" && !locked && !post.pending && <fieldset className="mb-3">
+          <legend className="mb-2 text-sm font-semibold">Destinations</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {Object.entries(platformNames).map(([name, label]) => <label key={name} className="flex min-h-9 items-center gap-2 text-sm">
+              <input type="checkbox" checked={destinations.includes(name)} disabled={busy || dirty}
+                onChange={event => setDestinations(event.target.checked
+                  ? [...destinations, name] : destinations.filter(value => value !== name))} />
+              {label}
+            </label>)}
+          </div>
+          {destinationDirty && <button className={secondary} disabled={busy || dirty || !destinations.length}
+            onClick={() => void mutate("destinations", { platforms: destinations }, "Destinations saved. Review and approve the updated post.")}>Save destinations</button>}
+        </fieldset>}
+        {post.state === "approved" && <button className={`${primary} mb-3`}
+          disabled={busy || dirty || destinationDirty || !post.livePublishing || !ready.length} onClick={postNow}>Post now</button>}
         {!post.livePublishing && <p className="mb-1 text-sm text-[#597062]">Live publishing is disabled.</p>}
         {post.publications["youtube-community"]?.state === "manual-ready" &&
           <button className={`${secondary} my-2`} disabled={busy || dirty} onClick={() => void run(
@@ -225,10 +259,11 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
             const complete = status && ["published", "failed", "skipped", "cancelled"].includes(status.state);
             return <li key={platform} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
               <div><p className="font-semibold">{platformNames[platform] || platform}</p><p className="text-[#597062]">{labels[status?.state] || status?.state || (post.state === "approved" ? "Ready" : "Awaiting approval")}</p></div>
+              {status?.url && <a className={secondary} href={status.url} target="_blank" rel="noreferrer">View post</a>}
               {manual && status?.state === "manual-ready" && <button className={secondary} disabled={busy || dirty} onClick={() => {
                 if (window.confirm("Confirm that you have published this photo and copy in YouTube Community.")) void mutate("manual-published", {}, "Marked published on YouTube Community.");
               }}>Mark published</button>}
-              {!manual && post.state === "approved" && !complete && <button className={secondary} disabled={busy || dirty || (!post.livePublishing && !status?.remoteId)}
+              {!manual && post.state === "approved" && !complete && <button className={secondary} disabled={busy || dirty || destinationDirty || (!post.livePublishing && !status?.remoteId)}
                 onClick={() => delivery(platform, !!status?.remoteId)}>{status?.remoteId ? "Check status" : status ? "Resume send" : "Send to PostOnce"}</button>}
             </li>;
           })}
