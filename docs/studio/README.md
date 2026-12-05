@@ -65,3 +65,20 @@ node tests/studio-emulator.mjs
 ```
 
 The test uses a synthetic one-pixel image, disposable Firebase accounts and a mocked PostOnce API.
+
+## Post now
+
+Select the destinations in an individual post and save them. Changing this list sends the post back for approval. After approval, **Post now** starts all eligible PostOnce deliveries and queues YouTube Community if a browser worker has been configured. Approval alone adds YouTube Community to the existing manual queue. If no browser worker is configured, it remains there. The confirmation dialog lists the destinations that will start.
+
+Keep live publishing disabled during setup. To configure the YouTube handoff, set a separate Functions secret `STUDIO_YOUTUBE_WORKER_TOKEN` (at least 32 characters, distinct from the Dot token) and set `STUDIO_YOUTUBE_CHANNEL_HANDLE` to the exact channel handle, including `@`. The worker needs a browser session that can post on that channel. Keep the worker token in its secure configuration. The regular Dot intake token cannot access publishing jobs.
+
+The browser worker uses bearer authentication on `/api/studio` with these actions:
+
+| Method | Action | Inputs and result |
+| --- | --- | --- |
+| GET | `youtube-queue` | Returns up to 25 queued job IDs and approved versions. |
+| POST | `youtube-claim` | JSON `{id, version, claimId}`, where `claimId` is a UUID chosen and persisted by the worker. Returns the caption, hashtags and required channel. |
+| GET | `youtube-image` | Query `id`, `version` and `claimId`. Returns the private image for the claimed version. |
+| POST | `youtube-complete` | JSON `{id, version, claimId, url}`. Records a verified `https://www.youtube.com/post/…` permalink. |
+
+Before claiming, check that the browser is signed in and can open the correct channel's Community composer. After claiming, confirm the channel against the job, then use the returned image and copy. Publish at most once. Verify the matching post on the channel and record its permalink. If publication may have happened, check the channel before taking further action. A claimed job stays claimed across restarts and another worker cannot take it. Reuse the original claim ID to record an already-published post. Keep the browser worker disabled until its session and posting flow have been tested. The worker API does not sign into YouTube or operate a browser itself.

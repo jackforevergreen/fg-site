@@ -18,6 +18,10 @@ const checkedPost = z.object({ id, version });
 const dotRoutes = {
   submit: 'dot-submit', revisions: 'dot-revisions', resolve: 'dot-resolve', image: 'dot-image',
 };
+const youtube = 'youtube-community';
+const youtubeReady = () => process.env.STUDIO_YOUTUBE_WORKER_TOKEN?.length >= 32 &&
+  process.env.STUDIO_YOUTUBE_WORKER_TOKEN !== process.env.STUDIO_DOT_TOKEN &&
+  /^@[a-zA-Z0-9_.-]{3,30}$/.test(process.env.STUDIO_YOUTUBE_CHANNEL_HANDLE ?? '');
 const livePublishing = () => process.env.STUDIO_LIVE_PUBLISHING === 'true';
 const fingerprintFor = post => hash(post.image.path, post.caption, [...new Set(post.hashtags)].sort());
 const terminal = new Set(['published', 'failed', 'skipped', 'cancelled']);
@@ -35,11 +39,10 @@ function bearer(request) {
   return token;
 }
 
-function authorizeDot(request) {
-  const configured = process.env.STUDIO_DOT_TOKEN;
-  ensure(configured?.length >= 32, 503, 'Dot access is not configured.');
+function authorizeService(request, configured, service) {
+  ensure(configured?.length >= 32, 503, `${service} access is not configured.`);
   const digest = value => createHash('sha256').update(value).digest();
-  ensure(timingSafeEqual(digest(configured), digest(bearer(request))), 401, 'Invalid Dot token.');
+  ensure(timingSafeEqual(digest(configured), digest(bearer(request))), 401, `Invalid ${service} token.`);
 }
 
 async function authorizeAdmin(request, app) {
@@ -164,6 +167,7 @@ const mutation = z.discriminatedUnion('operation', [
     operation: z.literal('request'), kind: revisionKind, instructions, brandingAuthorized: z.boolean(),
   }),
   checkedPost.extend({ operation: z.literal('manual-published') }),
+  checkedPost.extend({ operation: z.literal('destinations'), platforms: submission.shape.platforms }),
 ]);
 
 async function mutatePost(db, bucket, request, uid) {
@@ -214,6 +218,11 @@ async function mutatePost(db, bucket, request, uid) {
         });
         break;
       }
+      case 'destinations':
+        ensure(!post.pending && post.state !== 'skipped', 409, 'Resolve the post state before changing destinations.');
+        update = JSON.stringify(input.platforms) === JSON.stringify(post.platforms)
+          ? {} : changed(post, { platforms: input.platforms });
+        break;
       case 'manual-published':
         currentApproval(post, input.version);
         ensure(post.publications['youtube-community']?.state === 'manual-ready', 409, 'This post is not in the manual queue.');
@@ -252,6 +261,11 @@ async function approveBatch(db, request, uid) {
 
 async function publish(db, bucket, request) {
   const input = await body(request, checkedPost.extend({ platform, refresh: z.boolean().default(false) }));
+  await publishPlatform(db, bucket, input);
+  return json({ ok: true });
+}
+
+async function publishPlatform(db, bucket, input) {
   ensure(input.refresh || livePublishing(), 403, 'Live publishing is disabled.');
   ensure(input.platform !== 'youtube-community', 400, 'YouTube Community uses the manual queue.');
   const ref = db.collection('studioPosts').doc(input.id);
@@ -270,7 +284,7 @@ async function publish(db, bucket, request) {
     return { ...post, publications: { ...post.publications, [input.platform]: publication } };
   });
   let delivery = post.publications[input.platform];
-  if (terminal.has(delivery.state)) return json({ ok: true });
+  if (terminal.has(delivery.state)) return;
   if (!delivery.remoteId && !delivery.mediaUrl) {
     const [bytes] = await bucket.file(post.image.path).download();
     const mediaUrl = await uploadMedia(post.image, bytes);
@@ -294,8 +308,101 @@ async function publish(db, bucket, request) {
       ...saved, state: target?.status ?? 'processing', remoteId: remote.id,
     });
   });
-  return json({ ok: true });
 }
+
+async function publishNow(db, bucket, request, uid) {
+  ensure(livePublishing(), 403, 'Live publishing is disabled.');
+  const input = await body(request, checkedPost);
+  const ref = db.collection('studioPosts').doc(input.id);
+  const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
+  const destinations = await db.runTransaction(async tx => {
+    const post = data(await tx.get(ref));
+    currentApproval(post, input.version);
+    const send = post.platforms.filter(name => {
+      const delivery = post.publications[name];
+      return name !== youtube && !delivery?.remoteId && !terminal.has(delivery?.state);
+    });
+    const queueYoutube = post.platforms.includes(youtube) && post.publications[youtube]?.state === 'manual-ready' && youtubeReady();
+    ensure(send.length || queueYoutube, 409, 'There are no configured destinations ready to send.');
+    for (const name of send) {
+      const account = post.publications[name]?.account ?? accounts[name];
+      ensure(typeof account === 'string' && account && process.env.STUDIO_POSTONCE_API_KEY,
+        503, `Configure PostOnce for ${name} before sending.`);
+    }
+    if (queueYoutube) {
+      tx.update(ref, new FieldPath('publications', youtube), {
+        state: 'browser-queued', channel: process.env.STUDIO_YOUTUBE_CHANNEL_HANDLE, at: Date.now(),
+      });
+      audit(db, tx, ref.id, uid, 'youtube-queued', { version: post.version });
+    }
+    for (const name of send) {
+      if (post.publications[name]) continue;
+      tx.update(ref, new FieldPath('publications', name), { state: 'sending', account: accounts[name] });
+    }
+    return { send, queueYoutube };
+  });
+  const deliveries = await Promise.allSettled(destinations.send.map(name => publishPlatform(db, bucket, { ...input, platform: name })));
+  return json({
+    youtubeQueued: destinations.queueYoutube,
+    failed: destinations.send.filter((_, index) => deliveries[index].status === 'rejected'),
+  });
+}
+
+const workerClaim = checkedPost.extend({ claimId: z.string().uuid() });
+const youtubeLink = z.string().url().max(200).refine(value => {
+  const url = new URL(value);
+  return url.origin === 'https://www.youtube.com' && !url.username && !url.password &&
+    /^\/post\/[a-zA-Z0-9_-]+$/.test(url.pathname) && !url.search && !url.hash;
+});
+
+const workerActions = {
+  'GET youtube-queue': async ({ db }) => {
+    ensure(livePublishing(), 403, 'Live publishing is disabled.');
+    const queued = await db.collection('studioPosts').where('publications.youtube-community.state', '==', 'browser-queued').limit(25).get();
+    return json({ items: queued.docs.map(doc => ({ id: doc.id, version: doc.get('version') })) });
+  },
+  'POST youtube-claim': async ({ db, request }) => {
+    ensure(livePublishing(), 403, 'Live publishing is disabled.');
+    const input = await body(request, workerClaim);
+    const ref = db.collection('studioPosts').doc(input.id);
+    const job = await db.runTransaction(async tx => {
+      const post = data(await tx.get(ref));
+      currentApproval(post, input.version);
+      const delivery = post.publications[youtube];
+      ensure(delivery?.state === 'browser-queued' || (delivery?.state === 'browser-claimed' && delivery.claimId === input.claimId),
+        409, 'This YouTube job is already claimed or finished.');
+      if (delivery.state === 'browser-queued') {
+        tx.update(ref, new FieldPath('publications', youtube), { ...delivery, state: 'browser-claimed', claimId: input.claimId });
+      }
+      return { id: input.id, version: input.version, channel: delivery.channel, caption: post.caption, hashtags: post.hashtags };
+    });
+    return json(job);
+  },
+  'GET youtube-image': async ({ db, bucket, params }) => {
+    ensure(livePublishing(), 403, 'Live publishing is disabled.');
+    const input = workerClaim.parse({ id: params.get('id'), version: Number(params.get('version')), claimId: params.get('claimId') });
+    const post = data(await db.collection('studioPosts').doc(input.id).get());
+    currentApproval(post, input.version);
+    const delivery = post.publications[youtube];
+    ensure(delivery?.state === 'browser-claimed' && delivery.claimId === input.claimId, 409, 'No matching YouTube job.');
+    return readImage(bucket, post.image);
+  },
+  'POST youtube-complete': async ({ db, request }) => {
+    const input = await body(request, workerClaim.extend({ url: youtubeLink }));
+    const ref = db.collection('studioPosts').doc(input.id);
+    await db.runTransaction(async tx => {
+      const post = data(await tx.get(ref));
+      currentApproval(post, input.version);
+      const delivery = post.publications[youtube];
+      ensure(delivery?.claimId === input.claimId, 409, 'No matching YouTube job.');
+      if (delivery.state === 'published' && delivery.url === input.url) return;
+      ensure(delivery.state === 'browser-claimed', 409, 'This YouTube job is already finished.');
+      tx.update(ref, new FieldPath('publications', youtube), { ...delivery, state: 'published', url: input.url });
+      audit(db, tx, ref.id, 'youtube-worker', 'youtube-published', { version: post.version, url: input.url });
+    });
+    return json({ ok: true });
+  },
+};
 
 const adminActions = {
   'GET batches': async ({ db, params }) => {
@@ -311,8 +418,8 @@ const adminActions = {
       const post = doc.data();
       return {
         id: doc.id, order: post.order, caption: post.caption, hashtags: post.hashtags,
-        warnings: post.warnings, platforms: post.platforms, livePublishing: livePublishing(), state: post.state, version: post.version, pending: post.pending,
-        publications: Object.fromEntries(Object.entries(post.publications).map(([key, value]) => [key, { state: value.state, remoteId: value.remoteId }])),
+        warnings: post.warnings, platforms: post.platforms, livePublishing: livePublishing(), youtubeBrowser: youtubeReady(), state: post.state, version: post.version, pending: post.pending,
+        publications: Object.fromEntries(Object.entries(post.publications).map(([key, value]) => [key, { state: value.state, remoteId: value.remoteId, url: value.url }])),
       };
     }).sort((a, b) => a.order - b.order));
   },
@@ -336,6 +443,7 @@ const adminActions = {
   'POST mutate': ({ db, bucket, request, uid }) => mutatePost(db, bucket, request, uid),
   'POST approve-batch': ({ db, request, uid }) => approveBatch(db, request, uid),
   'POST publish': ({ db, bucket, request }) => publish(db, bucket, request),
+  'POST publish-now': ({ db, bucket, request, uid }) => publishNow(db, bucket, request, uid),
 };
 
 const dotActions = {
@@ -368,11 +476,16 @@ export default async function handler(request) {
     const action = dotRoute && Object.hasOwn(dotRoutes, dotRoute) ? dotRoutes[dotRoute] : params.get('action');
     const key = `${request.method} ${action}`;
     const dot = Object.hasOwn(dotActions, key);
-    ensure(dot || Object.hasOwn(adminActions, key), 404, 'Studio endpoint not found.');
-    if (dot) authorizeDot(request);
+    const worker = Object.hasOwn(workerActions, key);
+    ensure(dot || worker || Object.hasOwn(adminActions, key), 404, 'Studio endpoint not found.');
+    if (dot) authorizeService(request, process.env.STUDIO_DOT_TOKEN, 'Dot');
+    if (worker) {
+      ensure(youtubeReady(), 503, 'YouTube browser publishing is not configured.');
+      authorizeService(request, process.env.STUDIO_YOUTUBE_WORKER_TOKEN, 'YouTube worker');
+    }
     const app = initialize();
-    const uid = dot ? 'dot' : await authorizeAdmin(request, app);
-    const run = dot ? dotActions[key] : adminActions[key];
+    const uid = dot ? 'dot' : worker ? 'youtube-worker' : await authorizeAdmin(request, app);
+    const run = dot ? dotActions[key] : worker ? workerActions[key] : adminActions[key];
     return await run({ request, params, uid, db: getFirestore(app), bucket: getStorage(app).bucket() });
   } catch (error) {
     if (error instanceof StudioError) return json({ error: error.message }, error.status);
