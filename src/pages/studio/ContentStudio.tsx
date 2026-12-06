@@ -1,25 +1,28 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { onIdTokenChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import {
-  ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, Download,
-  Images, ListVideo, LockKeyhole, LogOut, RefreshCw, Sparkles, Upload, WandSparkles,
+  ArrowLeft, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, Download,
+  Images, LockKeyhole, LogOut, RefreshCw, Sparkles, Upload, WandSparkles,
 } from "lucide-react";
 import studioLogo from "@/assets/logo.png";
 import { auth, googleProvider } from "@/lib/firebase";
-import { encodePhoto, getStudio, studioRequest, type Batch, type Page, type Post, type QueueItem } from "./api";
+import { encodePhoto, getStudio, studioRequest, type Batch, type Page, type Post } from "./api";
+
+import { PostingActivity } from "./PostingActivity";
+import { UpcomingPhotos } from "./UpcomingPhotos";
 
 const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#23764e] disabled:cursor-not-allowed disabled:opacity-45";
 const primary = `${button} bg-[#175c3d] text-white`;
 const secondary = `${button} border border-[#dce5dc] bg-white text-[#214a37]`;
 const field = "w-full rounded-xl border border-[#dce5dc] bg-[#fbfcf9] px-3.5 py-3 text-base text-[#172f23] focus:border-[#408963] focus:outline-none focus:ring-2 focus:ring-[#408963]/20";
 const platformNames: Record<string, string> = {
-  instagram: "Instagram", facebook: "Facebook", linkedin: "LinkedIn", threads: "Threads",
-  x: "X", bluesky: "Bluesky", tiktok: "TikTok", "youtube-community": "YouTube Community",
+  instagram: "Instagram", facebook: "Facebook", threads: "Threads",
+  x: "X", tiktok: "TikTok", "youtube-community": "YouTube Community",
 };
 const labels: Record<string, string> = {
-  review: "In review", approved: "Approved", skipped: "Skipped", "manual-ready": "Ready for manual publishing",
+  review: "In review", approved: "Approved", skipped: "Skipped", "manual-ready": "Ready for Post now",
   "browser-queued": "Queued for YouTube browser", "browser-claimed": "YouTube browser job claimed", sending: "Send started", published: "Published", processing: "Processing", pending: "Pending",
-  submitted: "Submitted", failed: "Failed", cancelled: "Cancelled", scheduled: "Scheduled",
+  submitted: "Submitted", "needs-attention": "Needs attention", failed: "Failed", cancelled: "Cancelled", scheduled: "Scheduled",
 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
 
@@ -66,7 +69,7 @@ function SignIn({ checking, user }: { checking: boolean; user: User | null }) {
   </main>;
 }
 
-function Photo({ user, post }: { user: User; post: Post }) {
+function Photo({ user, post, refresh }: { user: User; post: Post; refresh: () => Promise<void> }) {
   const [image, setImage] = useState("");
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -93,7 +96,7 @@ function Photo({ user, post }: { user: User; post: Post }) {
         <div className="p-6 text-center text-sm text-[#597062]">
           <Camera className="mx-auto mb-2" aria-hidden />
           <p>{error || "Loading private photo…"}</p>
-          {error && <button className={`${secondary} mt-3`} onClick={() => { setError(""); setRetry(retry + 1); }}>Retry</button>}
+          {error && <button className={`${secondary} mt-3`} onClick={() => { setError(""); void refresh().catch(failure => setError(errorText(failure))).finally(() => setRetry(value => value + 1)); }}>Retry</button>}
         </div>}
     </div>
     {image && <div className="flex justify-end border-t border-[#dce5dc] px-3 py-1">
@@ -102,19 +105,24 @@ function Photo({ user, post }: { user: User; post: Post }) {
   </div>;
 }
 
+type Draft = { caption: string; tags: string; platforms: string[] };
+const initialDraft = (post: Post): Draft => ({
+  caption: post.caption, tags: post.hashtags.join(" "), platforms: post.platforms.filter(name => Object.prototype.hasOwnProperty.call(platformNames, name)),
+});
+const hasChanges = (draft: Draft, post: Post) => draft.caption !== post.caption || draft.tags !== post.hashtags.join(" ") ||
+  [...draft.platforms].sort().join() !== [...post.platforms].sort().join();
+
 type Run = (work: () => Promise<void>, success: string) => Promise<void>;
 
-function Review({ user, post, draft, updateDraft, busy, run, reload }: {
-  user: User; post: Post; draft: { caption: string; tags: string }; updateDraft: (draft: { caption: string; tags: string }) => void;
-  busy: boolean; run: Run; reload: (advance?: boolean) => Promise<void>;
+function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: {
+  user: User; post: Post; draft: Draft; updateDraft: (draft: Draft) => void;
+  busy: boolean; run: Run; reload: (advance?: boolean) => Promise<void>; refresh: () => Promise<void>;
 }) {
   const [revision, setRevision] = useState<"caption" | "image" | null>(null);
   const [instructions, setInstructions] = useState("");
   const [branding, setBranding] = useState(false);
-  const [destinations, setDestinations] = useState(post.platforms);
-  const dirty = draft.caption !== post.caption || draft.tags !== post.hashtags.join(" ");
-  const destinationDirty = [...destinations].sort().join() !== [...post.platforms].sort().join();
-  const ready = post.platforms.filter(name => {
+  const dirty = hasChanges(draft, post);
+  const ready = initialDraft(post).platforms.filter(name => {
     const status = post.publications[name];
     if (name === "youtube-community") return post.youtubeBrowser && status?.state === "manual-ready";
     return !status?.remoteId && !["published", "failed", "skipped", "cancelled"].includes(status?.state);
@@ -122,7 +130,7 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
   const locked = Object.values(post.publications).some(item => item.state !== "manual-ready");
   const disabled = busy || locked || post.state === "skipped";
   const identity = { id: post.id, version: post.version };
-  const payload = { caption: draft.caption, hashtags: draft.tags.trim().split(/\s+/).filter(Boolean) };
+  const payload = { caption: draft.caption, hashtags: draft.tags.trim().split(/\s+/).filter(Boolean), platforms: draft.platforms };
 
   function mutate(operation: string, fields: object, message: string, advance = false) {
     return run(async () => {
@@ -157,7 +165,7 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
   }
 
   return <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-    <Photo key={`${post.id}-${post.version}`} user={user} post={post} />
+    <Photo key={`${post.id}-${post.version}`} user={user} post={post} refresh={refresh} />
     <div className="space-y-4">
       {(post.warnings.factual.length > 0 || post.warnings.attribution.length > 0) && <Notice>
         <div>
@@ -185,11 +193,23 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
           <textarea id="studio-hashtags" className={`${field} resize-y font-normal`} rows={2} value={draft.tags} disabled={disabled} placeholder="#Forevergreen #Sustainability"
             onChange={event => updateDraft({ ...draft, tags: event.target.value })} />
         </div>
-        {dirty && <p className="text-sm text-[#597062]">Save your edits before requesting a revision or replacing the photo.</p>}
+        {post.state !== "skipped" && !locked && !post.pending && <fieldset className="mb-3">
+          <legend className="mb-2 text-sm font-semibold">Destinations</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {Object.entries(platformNames).map(([name, label]) => <label key={name} className="flex min-h-9 items-center gap-2 text-sm">
+              <input type="checkbox" checked={draft.platforms.includes(name)} disabled={busy}
+                onChange={event => updateDraft({ ...draft, platforms: event.target.checked
+                  ? [...draft.platforms, name] : draft.platforms.filter(value => value !== name) })} />
+              {label}
+            </label>)}
+          </div>
+          {!draft.platforms.length && <p className="mt-1 text-sm text-[#634a20]">Select at least one destination.</p>}
+        </fieldset>}
+        {dirty && <p className="text-sm text-[#597062]">Save edits or approve to keep your changes.</p>}
         {post.state === "skipped" ? <button className={secondary} disabled={busy} onClick={() => void mutate("restore", {}, "Post returned to review.")}>Return to review</button> :
           <div className="flex flex-wrap gap-2">
-            <button className={secondary} disabled={disabled || !dirty || !draft.caption.trim()} onClick={() => void mutate("save", payload, "Edits saved.")}>Save edits</button>
-            <button className={primary} disabled={disabled || (!dirty && post.state === "approved") || !!post.pending || !draft.caption.trim()}
+            <button className={secondary} disabled={disabled || !dirty || !draft.caption.trim() || !draft.platforms.length} onClick={() => void mutate("save", payload, "Edits saved.")}>Save edits</button>
+            <button className={primary} disabled={disabled || (!dirty && post.state === "approved") || !!post.pending || !draft.caption.trim() || !draft.platforms.length}
               onClick={() => void mutate("approve", payload, "Post approved.", true)}><Check size={17} aria-hidden /> Approve & next</button>
             <button className={`${button} text-[#597062]`} disabled={disabled || dirty} onClick={() => void mutate("skip", {}, "Post skipped.", true)}>Skip post</button>
           </div>}
@@ -231,39 +251,20 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
       </section>
       <section className="rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-5" aria-label="Publication status">
         <h2 className="mb-2 font-bold">Publishing</h2>
-        {post.state !== "skipped" && !locked && !post.pending && <fieldset className="mb-3">
-          <legend className="mb-2 text-sm font-semibold">Destinations</legend>
-          <div className="flex flex-wrap gap-x-4 gap-y-1">
-            {Object.entries(platformNames).map(([name, label]) => <label key={name} className="flex min-h-9 items-center gap-2 text-sm">
-              <input type="checkbox" checked={destinations.includes(name)} disabled={busy || dirty}
-                onChange={event => setDestinations(event.target.checked
-                  ? [...destinations, name] : destinations.filter(value => value !== name))} />
-              {label}
-            </label>)}
-          </div>
-          {destinationDirty && <button className={secondary} disabled={busy || dirty || !destinations.length}
-            onClick={() => void mutate("destinations", { platforms: destinations }, "Destinations saved. Review and approve the updated post.")}>Save destinations</button>}
-        </fieldset>}
         {post.state === "approved" && <button className={`${primary} mb-3`}
-          disabled={busy || dirty || destinationDirty || !post.livePublishing || !ready.length} onClick={postNow}>Post now</button>}
+          disabled={busy || dirty || !post.livePublishing || !ready.length} onClick={postNow}>Post now</button>}
         {!post.livePublishing && <p className="mb-1 text-sm text-[#597062]">Live publishing is disabled.</p>}
-        {post.publications["youtube-community"]?.state === "manual-ready" &&
-          <button className={`${secondary} my-2`} disabled={busy || dirty} onClick={() => void run(
-            () => navigator.clipboard.writeText([post.caption, post.hashtags.join(" ")].filter(Boolean).join("\n\n")),
-            "Caption and hashtags copied.",
-          )}>Copy caption and hashtags</button>}
+        {post.platforms.includes("youtube-community") && post.livePublishing && !post.youtubeBrowser &&
+          <p className="mb-2 text-sm text-[#597062]">YouTube’s browser worker is disconnected.</p>}
         <ul className="divide-y divide-[#edf1eb]">
-          {post.platforms.map(platform => {
+          {initialDraft(post).platforms.map(platform => {
             const status = post.publications[platform];
-            const manual = platform === "youtube-community";
+            const youtube = platform === "youtube-community";
             const complete = status && ["published", "failed", "skipped", "cancelled"].includes(status.state);
             return <li key={platform} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
               <div><p className="font-semibold">{platformNames[platform] || platform}</p><p className="text-[#597062]">{labels[status?.state] || status?.state || (post.state === "approved" ? "Ready" : "Awaiting approval")}</p></div>
               {status?.url && <a className={secondary} href={status.url} target="_blank" rel="noreferrer">View post</a>}
-              {manual && status?.state === "manual-ready" && <button className={secondary} disabled={busy || dirty} onClick={() => {
-                if (window.confirm("Confirm that you have published this photo and copy in YouTube Community.")) void mutate("manual-published", {}, "Marked published on YouTube Community.");
-              }}>Mark published</button>}
-              {!manual && post.state === "approved" && !complete && <button className={secondary} disabled={busy || dirty || destinationDirty || (!post.livePublishing && !status?.remoteId)}
+              {!youtube && post.state === "approved" && !complete && <button className={secondary} disabled={busy || dirty || (!post.livePublishing && !status?.remoteId)}
                 onClick={() => delivery(platform, !!status?.remoteId)}>{status?.remoteId ? "Check status" : status ? "Resume send" : "Send to PostOnce"}</button>}
             </li>;
           })}
@@ -273,16 +274,55 @@ function Review({ user, post, draft, updateDraft, busy, run, reload }: {
   </div>;
 }
 
+type RunPhoto = { id: string; version: number; order: number; caption: string; platforms: string[] };
+type PublishingRun = {
+  id: string; day: string; startedAt: number;
+  items: (RunPhoto & { statuses: Record<string, string> })[];
+};
+const runDate = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+});
+
+function PublishingLog({ runs, open, busy }: { runs: PublishingRun[]; open: (id: string) => void; busy: boolean }) {
+  if (!runs.length) return null;
+  return <details className="mb-5 rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-5">
+    <summary className="cursor-pointer font-bold">Posting run log</summary>
+    <ul className="mt-3 space-y-4">
+      {runs.map(run => {
+        const fullyPublished = (item: PublishingRun["items"][number]) =>
+          item.platforms.every(name => item.statuses[name] === "published");
+        const gap = run.items.findIndex(item => !fullyPublished(item));
+        const completedThrough = gap === -1 ? run.items[run.items.length - 1] : run.items[gap - 1];
+        return <li key={run.id} className="rounded-xl border border-[#dce5dc] p-3">
+          <p className="font-semibold">{runDate.format(run.startedAt)} ET</p>
+          <p className="mt-1 text-sm text-[#597062]">
+            Last selected: Photo {run.items[run.items.length - 1].order + 1} · {completedThrough
+              ? `Published through photo ${completedThrough.order + 1}` : "First photo still incomplete"}
+          </p>
+          <ul className="mt-2 space-y-2 text-sm">
+            {run.items.map(item => <li key={item.id}>
+              <button className="text-left font-semibold text-[#175c3d] underline" disabled={busy} onClick={() => open(item.id)}>
+                Photo {item.order + 1}
+              </button>
+              <span className="ml-2 text-[#597062]">{item.platforms.map(name =>
+                `${platformNames[name] || name}: ${labels[item.statuses[name]] || item.statuses[name]}`).join(" · ")}</span>
+            </li>)}
+          </ul>
+        </li>;
+      })}
+    </ul>
+  </details>;
+}
+
 function Workspace({ user }: { user: User }) {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [batchCursor, setBatchCursor] = useState<string | null>(null);
   const [batchId, setBatchId] = useState("");
   const [posts, setPosts] = useState<Post[]>([]);
   const [selected, setSelected] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, { caption: string; tags: string }>>({});
-  const [tab, setTab] = useState<"review" | "manual">("review");
-  const [manual, setManual] = useState<QueueItem[]>([]);
-  const [manualCursor, setManualCursor] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [activityRevision, setActivityRevision] = useState(0);
+  const [runLog, setRunLog] = useState<{ batchId: string; runs: PublishingRun[] }>({ batchId: "", runs: [] });
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -295,12 +335,6 @@ function Workspace({ user }: { user: User }) {
     setBatchId(previous => previous || page.items[0]?.id || "");
   }, [user]);
 
-  const loadManual = useCallback(async (after?: string, signal?: AbortSignal) => {
-    const page = await getStudio<Page<QueueItem>>(user, "manual-queue", after ? { after } : {}, signal);
-    setManual(previous => after ? [...previous, ...page.items] : page.items);
-    setManualCursor(page.next);
-  }, [user]);
-
   useEffect(() => {
     const controller = new AbortController();
     loadBatches(undefined, controller.signal).catch(failure => {
@@ -308,15 +342,6 @@ function Workspace({ user }: { user: User }) {
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [loadBatches]);
-
-  useEffect(() => {
-    if (tab !== "manual") return;
-    const controller = new AbortController();
-    loadManual(undefined, controller.signal).catch(failure => {
-      if (!controller.signal.aborted) setError(errorText(failure));
-    });
-    return () => controller.abort();
-  }, [loadManual, tab]);
 
   useEffect(() => {
     if (!batchId) return;
@@ -333,6 +358,15 @@ function Workspace({ user }: { user: User }) {
     return () => controller.abort();
   }, [batchId, user]);
 
+  useEffect(() => {
+    if (!batchId) return;
+    const controller = new AbortController();
+    getStudio<PublishingRun[]>(user, "publishing-runs", { batchId }, controller.signal)
+      .then(runs => { if (!controller.signal.aborted) setRunLog({ batchId, runs }); })
+      .catch(failure => { if (!controller.signal.aborted) setError(errorText(failure)); });
+    return () => controller.abort();
+  }, [user, batchId, activityRevision]);
+
   const index = posts.findIndex(post => post.id === selected);
   const post = posts[index];
   const reviewable = posts.filter(post => post.state === "review" && !post.pending);
@@ -340,13 +374,14 @@ function Workspace({ user }: { user: User }) {
   const draftKey = post && `${post.id}:${post.version}`;
   const dirty = posts.some(item => {
     const draft = drafts[`${item.id}:${item.version}`];
-    return draft && (draft.caption !== item.caption || draft.tags !== item.hashtags.join(" "));
+    return draft && hasChanges(draft, item);
   });
 
   async function refreshPosts(advance = false) {
     if (!batchId) return;
     const next = await getStudio<Post[]>(user, "posts", { batchId });
     setPosts(next);
+    setActivityRevision(value => value + 1);
     if (advance) {
       const remaining = [...next.slice(index + 1), ...next.slice(0, index)];
       const nextReview = remaining.find(item => item.state === "review" && !item.pending);
@@ -364,7 +399,7 @@ function Workspace({ user }: { user: User }) {
     } catch (failure) {
       setError(errorText(failure));
       // A send can reserve a delivery before the provider responds.
-      if (tab === "review") await refreshPosts().catch(() => undefined);
+      await refreshPosts().catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -388,13 +423,40 @@ function Workspace({ user }: { user: User }) {
     }, "Batch approved.");
   }
 
-  function changeBatch(id: string, postId = "") {
+  async function postNext() {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const candidates = await getStudio<RunPhoto[]>(user, "next-posts", { batchId });
+      if (!candidates.length) {
+        setStatus("No approved, unsent photos in this batch.");
+        return;
+      }
+      const preview = candidates.map(item =>
+        `Photo ${item.order + 1}: ${item.platforms.map(name => platformNames[name] || name).join(", ")}`).join("\n");
+      if (!window.confirm(`Start live publishing for these ${candidates.length} photos?\n\n${preview}`)) return;
+      const response = await studioRequest(user, "publish-next", {}, {
+        batchId, runId: crypto.randomUUID(), posts: candidates.map(({ id, version }) => ({ id, version })),
+      });
+      const result: { failed: { id: string; platform: string }[] } = await response.json();
+      await refreshPosts();
+      setStatus(result.failed.length ? "Run recorded. Some deliveries need attention." : "Run recorded. Check the log for delivery progress.");
+    } catch (failure) {
+      setError(errorText(failure));
+      await refreshPosts().catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function changeBatch(id: string) {
     if (id !== batchId) {
       setPosts([]);
       setLoading(true);
     }
     setBatchId(id);
-    setSelected(postId);
+    setSelected("");
   }
 
   return <div className="min-h-screen bg-[#f3f6f0] text-[#172f23]">
@@ -412,32 +474,13 @@ function Workspace({ user }: { user: User }) {
         </div>
         <button className={secondary} disabled={busy || loading} onClick={() => void run(async () => {
           await loadBatches();
-          if (tab === "review") await refreshPosts();
-          else await loadManual();
+          if (batchId) await refreshPosts();
+          else setActivityRevision(value => value + 1);
         }, "Studio refreshed.")}><RefreshCw size={16} aria-hidden /> Refresh</button>
       </div>
-      <nav className="mb-5 flex gap-2" aria-label="Studio views">
-        <button className={tab === "review" ? primary : secondary} aria-current={tab === "review" ? "page" : undefined} disabled={busy}
-          onClick={() => setTab("review")}><Images size={17} aria-hidden /> Photo review</button>
-        <button className={tab === "manual" ? primary : secondary} aria-current={tab === "manual" ? "page" : undefined} disabled={busy}
-          onClick={() => setTab("manual")}><ListVideo size={17} aria-hidden /> Manual queue</button>
-      </nav>
+      <PostingActivity user={user} revision={activityRevision} />
       {error && <div className="mb-4"><Notice>{error}</Notice></div>}
       <p role="status" className={status ? "mb-4 rounded-xl bg-[#e4f1e5] px-4 py-3 text-sm text-[#175c3d]" : "sr-only"}>{status}</p>
-      {tab === "manual" ? <section aria-labelledby="manual-heading" className="rounded-2xl border border-[#dce5dc] bg-white p-5">
-        <h2 id="manual-heading" className="text-lg font-bold">YouTube Community queue</h2>
-        <p className="mt-1 text-sm text-[#597062]">Open an approved post to download the photo and copy its caption and hashtags. Mark it published after posting in YouTube.</p>
-        <ul className="mt-4 divide-y divide-[#edf1eb]">
-          {manual.map(item => <li key={item.id}>
-            <button className="flex w-full items-center justify-between gap-4 rounded-xl px-2 py-3 text-left text-sm hover:bg-[#f3f6f0]" disabled={busy}
-              onClick={() => { changeBatch(item.batchId, item.id); setTab("review"); }}>
-              <span className="line-clamp-2">{item.caption}</span><ArrowRight className="shrink-0" size={18} aria-hidden />
-            </button>
-          </li>)}
-        </ul>
-        {!manual.length && <p className="mt-5 text-sm text-[#597062]">No approved YouTube Community posts in the queue.</p>}
-        {manualCursor && <button className={secondary} disabled={busy} onClick={() => void run(() => loadManual(manualCursor), "More queue entries loaded.")}>Load more</button>}
-      </section> : <>
         <section className="mb-5 flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-5" aria-label="Batch controls">
           <div className="min-w-0 flex-1 basis-56">
             <label className="block max-w-sm space-y-2 text-sm font-semibold">
@@ -453,9 +496,14 @@ function Workspace({ user }: { user: User }) {
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <p className="text-sm font-medium text-[#597062]">{reviewed} of {posts.length} approved</p>
+            <button className={primary} disabled={busy || loading || dirty || !posts.some(item => item.livePublishing && item.state === "approved" &&
+              Object.values(item.publications).every(delivery => delivery.state === "manual-ready"))}
+              onClick={() => void postNext()}>Post next 3</button>
             <button className={secondary} disabled={busy || loading || !reviewable.length || dirty} onClick={approveAll}><Check size={16} aria-hidden /> Approve batch</button>
           </div>
         </section>
+        <UpcomingPhotos user={user} posts={posts} selected={selected} select={setSelected} busy={busy} loading={loading} />
+        <PublishingLog runs={runLog.batchId === batchId ? runLog.runs : []} open={setSelected} busy={busy} />
         {loading ? <p className="py-10 text-center text-sm text-[#597062]" role="status">Loading photos…</p> : post ? <>
           <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -467,14 +515,13 @@ function Workspace({ user }: { user: User }) {
               <button className={`${secondary} px-3`} disabled={busy || index >= posts.length - 1} aria-label="Next photo" onClick={() => setSelected(posts[index + 1].id)}><ChevronRight size={20} aria-hidden /></button>
             </div>
           </div>
-          <Review key={draftKey} user={user} post={post} draft={drafts[draftKey] || { caption: post.caption, tags: post.hashtags.join(" ") }}
-            updateDraft={draft => setDrafts(previous => ({ ...previous, [draftKey]: draft }))} busy={busy} run={run} reload={reload} />
+          <Review key={draftKey} user={user} post={post} draft={drafts[draftKey] || initialDraft(post)}
+            updateDraft={draft => setDrafts(previous => ({ ...previous, [draftKey]: draft }))} busy={busy} run={run} reload={reload} refresh={() => refreshPosts()} />
         </> : <div className="rounded-2xl border border-dashed border-[#c5d4c7] bg-white px-6 py-12 text-center">
           <Images className="mx-auto mb-2 text-[#408963]" aria-hidden />
           <h2 className="font-bold">No photos to review</h2>
           <p className="mt-1 text-sm text-[#597062]">Posts submitted by Dot will appear here in batches.</p>
         </div>}
-      </>}
     </div>
   </div>;
 }

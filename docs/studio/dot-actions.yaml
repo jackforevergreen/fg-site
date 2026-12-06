@@ -40,7 +40,7 @@ paths:
                   minItems: 1
                   items:
                     type: string
-                    enum: [instagram, facebook, linkedin, threads, x, bluesky, tiktok, youtube-community]
+                    enum: [instagram, facebook, threads, x, tiktok, youtube-community]
                 openaiFileIdRefs:
                   $ref: '#/components/schemas/PhotoAttachment'
       responses:

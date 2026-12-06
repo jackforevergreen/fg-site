@@ -2,7 +2,6 @@ import type { User } from "firebase/auth";
 
 export type Batch = { id: string; name: string; count: number };
 export type Page<T> = { items: T[]; next: string | null };
-export type QueueItem = { id: string; batchId: string; caption: string };
 export type Post = {
   id: string;
   caption: string;

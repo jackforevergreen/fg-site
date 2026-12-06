@@ -5,7 +5,7 @@ import { FieldPath, getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { z } from 'zod';
 import {
-  approved, changed, copy, currentApproval, editable, ensure, hash, id, imageBytes, imageInput,
+  approved, changed, copy, currentApproval, destination, destinations, editable, ensure, hash, id, imageBytes, imageInput,
   MAX_BATCH, photo, platform, StudioError, submission, submittedImage, version, warnings,
 } from '../studio/model.mjs';
 import { createPost, getPost, uploadMedia } from '../studio/postonce.mjs';
@@ -24,6 +24,11 @@ const youtubeReady = () => process.env.STUDIO_YOUTUBE_WORKER_TOKEN?.length >= 32
   /^@[a-zA-Z0-9_.-]{3,30}$/.test(process.env.STUDIO_YOUTUBE_CHANNEL_HANDLE ?? '');
 const livePublishing = () => process.env.STUDIO_LIVE_PUBLISHING === 'true';
 const fingerprintFor = post => hash(post.image.path, post.caption, [...new Set(post.hashtags)].sort());
+const supportedDestination = value => destination.safeParse(value).success;
+const activityDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const firstPublication = post => post.firstPublishedDay || activityDay.format(new Date());
 const terminal = new Set(['published', 'failed', 'skipped', 'cancelled']);
 
 function initialize() {
@@ -157,8 +162,8 @@ async function resolveRevision(db, bucket, request) {
 }
 
 const mutation = z.discriminatedUnion('operation', [
-  checkedPost.merge(copy).extend({ operation: z.literal('save') }),
-  checkedPost.merge(copy).extend({ operation: z.literal('approve') }),
+  checkedPost.merge(copy).extend({ operation: z.literal('save'), platforms: destinations.optional() }),
+  checkedPost.merge(copy).extend({ operation: z.literal('approve'), platforms: destinations.optional() }),
   checkedPost.extend({ operation: z.literal('replace'), image: photo }),
   checkedPost.extend({ operation: z.literal('skip') }),
   checkedPost.extend({ operation: z.literal('restore') }),
@@ -166,8 +171,6 @@ const mutation = z.discriminatedUnion('operation', [
   checkedPost.extend({
     operation: z.literal('request'), kind: revisionKind, instructions, brandingAuthorized: z.boolean(),
   }),
-  checkedPost.extend({ operation: z.literal('manual-published') }),
-  checkedPost.extend({ operation: z.literal('destinations'), platforms: submission.shape.platforms }),
 ]);
 
 async function mutatePost(db, bucket, request, uid) {
@@ -177,14 +180,18 @@ async function mutatePost(db, bucket, request, uid) {
   const image = input.operation === 'replace' ? await storeImage(bucket, input.image) : null;
   await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
-    if (input.operation !== 'manual-published') editable(post, input.version);
+    editable(post, input.version);
     let update;
     switch (input.operation) {
       case 'save':
       case 'approve': {
         const fields = copy.parse(input);
         const copyChanged = post.caption !== fields.caption || JSON.stringify(post.hashtags) !== JSON.stringify(fields.hashtags);
-        update = copyChanged ? changed(post, fields) : {};
+        const selected = input.platforms ?? post.platforms.filter(supportedDestination);
+        const routingChanged = JSON.stringify(selected) !== JSON.stringify(post.platforms);
+        if (input.operation === 'approve') ensure(selected.length, 400, 'Select a publishing destination before approving.');
+        update = copyChanged || routingChanged
+          ? changed(post, { ...(copyChanged ? fields : {}), platforms: selected }) : {};
         if (input.operation === 'approve') {
           update = { ...update, ...approved({ ...post, ...update }, uid, Date.now()) };
         }
@@ -218,16 +225,7 @@ async function mutatePost(db, bucket, request, uid) {
         });
         break;
       }
-      case 'destinations':
-        ensure(!post.pending && post.state !== 'skipped', 409, 'Resolve the post state before changing destinations.');
-        update = JSON.stringify(input.platforms) === JSON.stringify(post.platforms)
-          ? {} : changed(post, { platforms: input.platforms });
-        break;
-      case 'manual-published':
-        currentApproval(post, input.version);
-        ensure(post.publications['youtube-community']?.state === 'manual-ready', 409, 'This post is not in the manual queue.');
-        update = { publications: { ...post.publications, 'youtube-community': { state: 'published', at: Date.now(), uid } } };
-        break;
+
     }
     if (!Object.keys(update).length) return;
     if ('caption' in update || 'image' in update) {
@@ -252,8 +250,12 @@ async function approveBatch(db, request, uid) {
     ensure(reviewable.length === expected.size && reviewable.every(doc => doc.get('version') === expected.get(doc.id)),
       409, 'This batch changed. Refresh before approving it.');
     for (const doc of reviewable) {
-      tx.update(doc.ref, approved(doc.data(), uid, Date.now()));
-      audit(db, tx, doc.id, uid, 'batch-approve', { version: doc.get('version') });
+      const post = doc.data();
+      const platforms = post.platforms.filter(supportedDestination);
+      ensure(platforms.length, 409, 'A post needs a supported publishing destination before approval.');
+      const clean = platforms.length === post.platforms.length ? {} : changed(post, { platforms });
+      tx.update(doc.ref, { ...clean, ...approved({ ...post, ...clean }, uid, Date.now()) });
+      audit(db, tx, doc.id, uid, 'batch-approve', { version: clean.version ?? post.version });
     }
   });
   return json({ ok: true });
@@ -267,7 +269,8 @@ async function publish(db, bucket, request) {
 
 async function publishPlatform(db, bucket, input) {
   ensure(input.refresh || livePublishing(), 403, 'Live publishing is disabled.');
-  ensure(input.platform !== 'youtube-community', 400, 'YouTube Community uses the manual queue.');
+  ensure(input.platform !== youtube, 400, 'Use Post now for YouTube Community.');
+  ensure(input.refresh || supportedDestination(input.platform), 400, 'This publishing destination is no longer supported.');
   const ref = db.collection('studioPosts').doc(input.id);
   const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
   const post = await db.runTransaction(async tx => {
@@ -302,12 +305,51 @@ async function publishPlatform(db, bucket, input) {
   ensure(typeof remote?.id === 'string' && remote.id, 502, 'PostOnce returned no delivery identifier.');
   const target = remote.targets?.find(target => target.account_id === delivery.account);
   await db.runTransaction(async tx => {
-    const saved = data(await tx.get(ref)).publications[input.platform];
+    const current = data(await tx.get(ref));
+    const saved = current.publications[input.platform];
     if (terminal.has(saved.state)) return;
     tx.update(ref, new FieldPath('publications', input.platform), {
       ...saved, state: target?.status ?? 'processing', remoteId: remote.id,
     });
+    if (target?.status === 'published' && !current.firstPublishedDay) {
+      tx.update(ref, { firstPublishedDay: firstPublication(current) });
+    }
   });
+}
+
+function publishingPlan(post, accounts, requireYoutube = false) {
+  const send = post.platforms.filter(name => {
+    const delivery = post.publications[name];
+    return name !== youtube && supportedDestination(name) && !delivery?.remoteId && !terminal.has(delivery?.state);
+  });
+  const wantsYoutube = post.platforms.includes(youtube) && post.publications[youtube]?.state === 'manual-ready';
+  const queueYoutube = wantsYoutube && youtubeReady();
+  ensure(!requireYoutube || !wantsYoutube || queueYoutube, 503, 'Connect the YouTube worker before sending this batch.');
+  ensure(send.length || queueYoutube, 409, 'There are no configured destinations ready to send.');
+  for (const name of send) {
+    const account = post.publications[name]?.account ?? accounts[name];
+    ensure(typeof account === 'string' && account && process.env.STUDIO_POSTONCE_API_KEY,
+      503, `Configure PostOnce for ${name} before sending.`);
+  }
+  return { send, queueYoutube };
+}
+
+function reserveDelivery(db, tx, ref, post, plan, accounts, uid) {
+  if (plan.queueYoutube) {
+    tx.update(ref, new FieldPath('publications', youtube), {
+      state: 'browser-queued', channel: process.env.STUDIO_YOUTUBE_CHANNEL_HANDLE, at: Date.now(),
+    });
+    audit(db, tx, ref.id, uid, 'youtube-queued', { version: post.version });
+  }
+  for (const name of plan.send) {
+    if (post.publications[name]) continue;
+    tx.update(ref, new FieldPath('publications', name), { state: 'sending', account: accounts[name] });
+  }
+}
+
+async function sendReserved(db, bucket, input, plan) {
+  const deliveries = await Promise.allSettled(plan.send.map(name => publishPlatform(db, bucket, { ...input, platform: name })));
+  return plan.send.filter((_, index) => deliveries[index].status === 'rejected');
 }
 
 async function publishNow(db, bucket, request, uid) {
@@ -315,37 +357,89 @@ async function publishNow(db, bucket, request, uid) {
   const input = await body(request, checkedPost);
   const ref = db.collection('studioPosts').doc(input.id);
   const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
-  const destinations = await db.runTransaction(async tx => {
+  const plan = await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
     currentApproval(post, input.version);
-    const send = post.platforms.filter(name => {
-      const delivery = post.publications[name];
-      return name !== youtube && !delivery?.remoteId && !terminal.has(delivery?.state);
+    const plan = publishingPlan(post, accounts);
+    reserveDelivery(db, tx, ref, post, plan, accounts, uid);
+    return plan;
+  });
+  return json({ youtubeQueued: plan.queueYoutube, failed: await sendReserved(db, bucket, input, plan) });
+}
+
+const publishRunSize = 3;
+const runSelection = posts => posts.docs.filter(doc => {
+  const post = doc.data();
+  return post.state === 'approved' && post.approval?.version === post.version && !post.pending &&
+    !post.publishingRun && post.platforms.length && post.platforms.every(supportedDestination) &&
+    Object.values(post.publications).every(item => item.state === 'manual-ready');
+}).sort((a, b) => a.get('order') - b.get('order') || a.id.localeCompare(b.id)).slice(0, publishRunSize);
+const runItem = doc => ({
+  id: doc.id, version: doc.get('version'), order: doc.get('order'), caption: doc.get('caption'), platforms: doc.get('platforms'),
+});
+
+function runCollection(db, batchId) {
+  return db.collection('studioBatches').doc(batchId).collection('publishingRuns');
+}
+
+async function publishNext(db, bucket, request, uid) {
+  ensure(livePublishing(), 403, 'Live publishing is disabled.');
+  const input = await body(request, z.object({
+    batchId: id, runId: z.string().uuid(), posts: z.array(checkedPost).min(1).max(publishRunSize),
+  }));
+  const runRef = runCollection(db, input.batchId).doc(input.runId);
+  const query = db.collection('studioPosts').where('batchId', '==', input.batchId);
+  const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
+  const selection = await db.runTransaction(async tx => {
+    const existing = await tx.get(runRef);
+    if (existing.exists) {
+      const saved = existing.get('items').map(({ id, version }) => ({ id, version }));
+      ensure(JSON.stringify(saved) === JSON.stringify(input.posts), 409, 'This run ID has already been used.');
+      return null;
+    }
+    const selected = runSelection(await tx.get(query));
+    ensure(selected.length === input.posts.length && selected.every((doc, index) =>
+      doc.id === input.posts[index].id && doc.get('version') === input.posts[index].version),
+    409, 'The next posts changed. Refresh and confirm the updated selection.');
+    const plans = selected.map(doc => publishingPlan(doc.data(), accounts, true));
+    const startedAt = Date.now();
+    tx.create(runRef, {
+      items: selected.map(runItem), uid, startedAt, day: activityDay.format(new Date(startedAt)),
     });
-    const queueYoutube = post.platforms.includes(youtube) && post.publications[youtube]?.state === 'manual-ready' && youtubeReady();
-    ensure(send.length || queueYoutube, 409, 'There are no configured destinations ready to send.');
-    for (const name of send) {
-      const account = post.publications[name]?.account ?? accounts[name];
-      ensure(typeof account === 'string' && account && process.env.STUDIO_POSTONCE_API_KEY,
-        503, `Configure PostOnce for ${name} before sending.`);
+    for (const [index, doc] of selected.entries()) {
+      reserveDelivery(db, tx, doc.ref, doc.data(), plans[index], accounts, uid);
+      tx.update(doc.ref, { publishingRun: input.runId });
     }
-    if (queueYoutube) {
-      tx.update(ref, new FieldPath('publications', youtube), {
-        state: 'browser-queued', channel: process.env.STUDIO_YOUTUBE_CHANNEL_HANDLE, at: Date.now(),
-      });
-      audit(db, tx, ref.id, uid, 'youtube-queued', { version: post.version });
-    }
-    for (const name of send) {
-      if (post.publications[name]) continue;
-      tx.update(ref, new FieldPath('publications', name), { state: 'sending', account: accounts[name] });
-    }
-    return { send, queueYoutube };
+    return plans;
   });
-  const deliveries = await Promise.allSettled(destinations.send.map(name => publishPlatform(db, bucket, { ...input, platform: name })));
-  return json({
-    youtubeQueued: destinations.queueYoutube,
-    failed: destinations.send.filter((_, index) => deliveries[index].status === 'rejected'),
-  });
+  if (!selection) return json({ failed: [] });
+  const deliveries = await Promise.all(selection.map((plan, index) => sendReserved(db, bucket, input.posts[index], plan)));
+  const failed = deliveries.flatMap((platforms, index) => platforms.map(platform => ({ id: input.posts[index].id, platform })));
+  if (failed.length) await runRef.update({ failed });
+  return json({ failed });
+}
+
+async function listRuns(db, params) {
+  const batchId = id.parse(params.get('batchId'));
+  const runs = await runCollection(db, batchId).orderBy('startedAt', 'desc').limit(15).get();
+  if (!runs.size) return json([]);
+  const ids = [...new Set(runs.docs.flatMap(run => run.get('items').map(item => item.id)))];
+  const items = await db.getAll(...ids.map(id => db.collection('studioPosts').doc(id)));
+  const publications = new Map(items.map(doc => [doc.id, doc.get('publications') ?? {}]));
+  return json(runs.docs.map(doc => {
+    const { day, startedAt, items, failed = [] } = doc.data();
+    return {
+      id: doc.id, day, startedAt,
+      items: items.map(item => ({
+        ...item,
+        statuses: Object.fromEntries(item.platforms.map(name => {
+          const status = publications.get(item.id)?.[name]?.state ?? 'unknown';
+          return [name, status === 'sending' && failed.some(failure => failure.id === item.id && failure.platform === name)
+            ? 'needs-attention' : status];
+        })),
+      })),
+    };
+  }));
 }
 
 const workerClaim = checkedPost.extend({ claimId: z.string().uuid() });
@@ -398,6 +492,7 @@ const workerActions = {
       if (delivery.state === 'published' && delivery.url === input.url) return;
       ensure(delivery.state === 'browser-claimed', 409, 'This YouTube job is already finished.');
       tx.update(ref, new FieldPath('publications', youtube), { ...delivery, state: 'published', url: input.url });
+      if (!post.firstPublishedDay) tx.update(ref, { firstPublishedDay: firstPublication(post) });
       audit(db, tx, ref.id, 'youtube-worker', 'youtube-published', { version: post.version, url: input.url });
     });
     return json({ ok: true });
@@ -423,17 +518,27 @@ const adminActions = {
       };
     }).sort((a, b) => a.order - b.order));
   },
-  'GET manual-queue': async ({ db, params }) => {
-    let query = db.collection('studioPosts').where('publications.youtube-community.state', '==', 'manual-ready')
-      .orderBy(FieldPath.documentId()).limit(51);
-    if (params.has('after')) query = query.startAfter(id.parse(params.get('after')));
-    const page = (await query.get()).docs;
-    return json({
-      items: page.slice(0, 50).map(doc => ({
-        id: doc.id, batchId: doc.get('batchId'), caption: doc.get('caption'),
-      })),
-      next: page.length > 50 ? page[49].id : null,
-    });
+  'GET next-posts': async ({ db, params }) => {
+    const batchId = id.parse(params.get('batchId'));
+    const posts = await db.collection('studioPosts').where('batchId', '==', batchId).get();
+    return json(runSelection(posts).map(runItem));
+  },
+  'GET publishing-runs': ({ db, params }) => listRuns(db, params),
+  'GET weekly-activity': async ({ db, params }) => {
+    const start = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(params.get('start'));
+    const date = new Date(`${start}T00:00:00Z`);
+    ensure(!Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === start && date.getUTCDay() === 1,
+      400, 'Choose a valid Monday.');
+    const days = Array.from({ length: 7 }, (_, index) =>
+      new Date(date.getTime() + index * 86_400_000).toISOString().slice(0, 10));
+    const counts = new Map(days.map(day => [day, 0]));
+    const snapshot = await db.collection('studioPosts').where('firstPublishedDay', '>=', days[0])
+      .where('firstPublishedDay', '<=', days[6]).select('firstPublishedDay').get();
+    for (const doc of snapshot.docs) {
+      const day = doc.get('firstPublishedDay');
+      counts.set(day, counts.get(day) + 1);
+    }
+    return json(days.map(date => ({ date, count: counts.get(date) })));
   },
   'GET image': async ({ db, bucket, params }) => {
     const post = data(await db.collection('studioPosts').doc(id.parse(params.get('id'))).get());
@@ -443,6 +548,7 @@ const adminActions = {
   'POST mutate': ({ db, bucket, request, uid }) => mutatePost(db, bucket, request, uid),
   'POST approve-batch': ({ db, request, uid }) => approveBatch(db, request, uid),
   'POST publish': ({ db, bucket, request }) => publish(db, bucket, request),
+  'POST publish-next': ({ db, bucket, request, uid }) => publishNext(db, bucket, request, uid),
   'POST publish-now': ({ db, bucket, request, uid }) => publishNow(db, bucket, request, uid),
 };
 

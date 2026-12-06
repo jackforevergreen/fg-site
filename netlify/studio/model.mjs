@@ -6,6 +6,9 @@ export const MAX_BATCH = 100;
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 export const version = z.number().int().positive();
 export const platform = z.enum(['instagram', 'facebook', 'linkedin', 'threads', 'x', 'bluesky', 'tiktok', 'youtube-community']);
+export const destination = platform.exclude(['linkedin', 'bluesky']);
+export const destinations = z.array(destination).min(1).max(destination.options.length)
+  .transform(values => [...new Set(values)].sort());
 export const copy = z.object({
   caption: z.string().trim().min(1).max(5000),
   hashtags: z.array(z.string().trim().regex(/^#[\p{L}\p{M}\p{N}_]+$/u).max(100)).max(30),
@@ -30,7 +33,7 @@ export const submission = copy.extend({
   batchName: z.string().trim().min(1).max(120),
   ...imageInput,
   warnings,
-  platforms: z.array(platform).min(1).max(platform.options.length).transform(values => [...new Set(values)].sort()),
+  platforms: destinations,
 });
 export const hash = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 
