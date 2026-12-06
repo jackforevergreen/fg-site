@@ -12,6 +12,7 @@ export type Post = {
   platforms: string[];
   livePublishing: boolean;
   youtubeBrowser: boolean;
+  hasCrop: boolean;
   publications: Record<string, { state: string; remoteId?: string; url?: string }>;
   pending: { kind: "caption" | "image"; instructions: string } | null;
 };
