@@ -9,6 +9,7 @@ import { auth, googleProvider } from "@/lib/firebase";
 import { encodePhoto, getStudio, studioRequest, type Batch, type Page, type Post } from "./api";
 
 import { PostingActivity } from "./PostingActivity";
+import { UpcomingPhotos } from "./UpcomingPhotos";
 
 const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#23764e] disabled:cursor-not-allowed disabled:opacity-45";
 const primary = `${button} bg-[#175c3d] text-white`;
@@ -501,6 +502,7 @@ function Workspace({ user }: { user: User }) {
             <button className={secondary} disabled={busy || loading || !reviewable.length || dirty} onClick={approveAll}><Check size={16} aria-hidden /> Approve batch</button>
           </div>
         </section>
+        <UpcomingPhotos user={user} posts={posts} selected={selected} select={setSelected} busy={busy} loading={loading} />
         <PublishingLog runs={runLog.batchId === batchId ? runLog.runs : []} open={setSelected} busy={busy} />
         {loading ? <p className="py-10 text-center text-sm text-[#597062]" role="status">Loading photos…</p> : post ? <>
           <div className="mb-4 flex items-center justify-between gap-2">
