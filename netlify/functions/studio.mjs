@@ -5,7 +5,7 @@ import { FieldPath, getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { z } from 'zod';
 import {
-  approved, changed, copy, currentApproval, editable, ensure, hash, id, imageBytes, imageInput,
+  approved, changed, copy, currentApproval, destination, destinations, editable, ensure, hash, id, imageBytes, imageInput,
   MAX_BATCH, photo, platform, StudioError, submission, submittedImage, version, warnings,
 } from '../studio/model.mjs';
 import { createPost, getPost, uploadMedia } from '../studio/postonce.mjs';
@@ -24,6 +24,11 @@ const youtubeReady = () => process.env.STUDIO_YOUTUBE_WORKER_TOKEN?.length >= 32
   /^@[a-zA-Z0-9_.-]{3,30}$/.test(process.env.STUDIO_YOUTUBE_CHANNEL_HANDLE ?? '');
 const livePublishing = () => process.env.STUDIO_LIVE_PUBLISHING === 'true';
 const fingerprintFor = post => hash(post.image.path, post.caption, [...new Set(post.hashtags)].sort());
+const supportedDestination = value => destination.safeParse(value).success;
+const activityDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const firstPublication = post => post.firstPublishedDay || activityDay.format(new Date());
 const terminal = new Set(['published', 'failed', 'skipped', 'cancelled']);
 
 function initialize() {
@@ -157,8 +162,8 @@ async function resolveRevision(db, bucket, request) {
 }
 
 const mutation = z.discriminatedUnion('operation', [
-  checkedPost.merge(copy).extend({ operation: z.literal('save') }),
-  checkedPost.merge(copy).extend({ operation: z.literal('approve') }),
+  checkedPost.merge(copy).extend({ operation: z.literal('save'), platforms: destinations.optional() }),
+  checkedPost.merge(copy).extend({ operation: z.literal('approve'), platforms: destinations.optional() }),
   checkedPost.extend({ operation: z.literal('replace'), image: photo }),
   checkedPost.extend({ operation: z.literal('skip') }),
   checkedPost.extend({ operation: z.literal('restore') }),
@@ -166,8 +171,6 @@ const mutation = z.discriminatedUnion('operation', [
   checkedPost.extend({
     operation: z.literal('request'), kind: revisionKind, instructions, brandingAuthorized: z.boolean(),
   }),
-  checkedPost.extend({ operation: z.literal('manual-published') }),
-  checkedPost.extend({ operation: z.literal('destinations'), platforms: submission.shape.platforms }),
 ]);
 
 async function mutatePost(db, bucket, request, uid) {
@@ -177,14 +180,18 @@ async function mutatePost(db, bucket, request, uid) {
   const image = input.operation === 'replace' ? await storeImage(bucket, input.image) : null;
   await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
-    if (input.operation !== 'manual-published') editable(post, input.version);
+    editable(post, input.version);
     let update;
     switch (input.operation) {
       case 'save':
       case 'approve': {
         const fields = copy.parse(input);
         const copyChanged = post.caption !== fields.caption || JSON.stringify(post.hashtags) !== JSON.stringify(fields.hashtags);
-        update = copyChanged ? changed(post, fields) : {};
+        const selected = input.platforms ?? post.platforms.filter(supportedDestination);
+        const routingChanged = JSON.stringify(selected) !== JSON.stringify(post.platforms);
+        if (input.operation === 'approve') ensure(selected.length, 400, 'Select a publishing destination before approving.');
+        update = copyChanged || routingChanged
+          ? changed(post, { ...(copyChanged ? fields : {}), platforms: selected }) : {};
         if (input.operation === 'approve') {
           update = { ...update, ...approved({ ...post, ...update }, uid, Date.now()) };
         }
@@ -218,16 +225,7 @@ async function mutatePost(db, bucket, request, uid) {
         });
         break;
       }
-      case 'destinations':
-        ensure(!post.pending && post.state !== 'skipped', 409, 'Resolve the post state before changing destinations.');
-        update = JSON.stringify(input.platforms) === JSON.stringify(post.platforms)
-          ? {} : changed(post, { platforms: input.platforms });
-        break;
-      case 'manual-published':
-        currentApproval(post, input.version);
-        ensure(post.publications['youtube-community']?.state === 'manual-ready', 409, 'This post is not in the manual queue.');
-        update = { publications: { ...post.publications, 'youtube-community': { state: 'published', at: Date.now(), uid } } };
-        break;
+
     }
     if (!Object.keys(update).length) return;
     if ('caption' in update || 'image' in update) {
@@ -252,8 +250,12 @@ async function approveBatch(db, request, uid) {
     ensure(reviewable.length === expected.size && reviewable.every(doc => doc.get('version') === expected.get(doc.id)),
       409, 'This batch changed. Refresh before approving it.');
     for (const doc of reviewable) {
-      tx.update(doc.ref, approved(doc.data(), uid, Date.now()));
-      audit(db, tx, doc.id, uid, 'batch-approve', { version: doc.get('version') });
+      const post = doc.data();
+      const platforms = post.platforms.filter(supportedDestination);
+      ensure(platforms.length, 409, 'A post needs a supported publishing destination before approval.');
+      const clean = platforms.length === post.platforms.length ? {} : changed(post, { platforms });
+      tx.update(doc.ref, { ...clean, ...approved({ ...post, ...clean }, uid, Date.now()) });
+      audit(db, tx, doc.id, uid, 'batch-approve', { version: clean.version ?? post.version });
     }
   });
   return json({ ok: true });
@@ -267,7 +269,8 @@ async function publish(db, bucket, request) {
 
 async function publishPlatform(db, bucket, input) {
   ensure(input.refresh || livePublishing(), 403, 'Live publishing is disabled.');
-  ensure(input.platform !== 'youtube-community', 400, 'YouTube Community uses the manual queue.');
+  ensure(input.platform !== youtube, 400, 'Use Post now for YouTube Community.');
+  ensure(input.refresh || supportedDestination(input.platform), 400, 'This publishing destination is no longer supported.');
   const ref = db.collection('studioPosts').doc(input.id);
   const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
   const post = await db.runTransaction(async tx => {
@@ -302,11 +305,15 @@ async function publishPlatform(db, bucket, input) {
   ensure(typeof remote?.id === 'string' && remote.id, 502, 'PostOnce returned no delivery identifier.');
   const target = remote.targets?.find(target => target.account_id === delivery.account);
   await db.runTransaction(async tx => {
-    const saved = data(await tx.get(ref)).publications[input.platform];
+    const current = data(await tx.get(ref));
+    const saved = current.publications[input.platform];
     if (terminal.has(saved.state)) return;
     tx.update(ref, new FieldPath('publications', input.platform), {
       ...saved, state: target?.status ?? 'processing', remoteId: remote.id,
     });
+    if (target?.status === 'published' && !current.firstPublishedDay) {
+      tx.update(ref, { firstPublishedDay: firstPublication(current) });
+    }
   });
 }
 
@@ -320,7 +327,7 @@ async function publishNow(db, bucket, request, uid) {
     currentApproval(post, input.version);
     const send = post.platforms.filter(name => {
       const delivery = post.publications[name];
-      return name !== youtube && !delivery?.remoteId && !terminal.has(delivery?.state);
+      return name !== youtube && supportedDestination(name) && !delivery?.remoteId && !terminal.has(delivery?.state);
     });
     const queueYoutube = post.platforms.includes(youtube) && post.publications[youtube]?.state === 'manual-ready' && youtubeReady();
     ensure(send.length || queueYoutube, 409, 'There are no configured destinations ready to send.');
@@ -398,6 +405,7 @@ const workerActions = {
       if (delivery.state === 'published' && delivery.url === input.url) return;
       ensure(delivery.state === 'browser-claimed', 409, 'This YouTube job is already finished.');
       tx.update(ref, new FieldPath('publications', youtube), { ...delivery, state: 'published', url: input.url });
+      if (!post.firstPublishedDay) tx.update(ref, { firstPublishedDay: firstPublication(post) });
       audit(db, tx, ref.id, 'youtube-worker', 'youtube-published', { version: post.version, url: input.url });
     });
     return json({ ok: true });
@@ -423,17 +431,21 @@ const adminActions = {
       };
     }).sort((a, b) => a.order - b.order));
   },
-  'GET manual-queue': async ({ db, params }) => {
-    let query = db.collection('studioPosts').where('publications.youtube-community.state', '==', 'manual-ready')
-      .orderBy(FieldPath.documentId()).limit(51);
-    if (params.has('after')) query = query.startAfter(id.parse(params.get('after')));
-    const page = (await query.get()).docs;
-    return json({
-      items: page.slice(0, 50).map(doc => ({
-        id: doc.id, batchId: doc.get('batchId'), caption: doc.get('caption'),
-      })),
-      next: page.length > 50 ? page[49].id : null,
-    });
+  'GET weekly-activity': async ({ db, params }) => {
+    const start = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(params.get('start'));
+    const date = new Date(`${start}T00:00:00Z`);
+    ensure(!Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === start && date.getUTCDay() === 1,
+      400, 'Choose a valid Monday.');
+    const days = Array.from({ length: 7 }, (_, index) =>
+      new Date(date.getTime() + index * 86_400_000).toISOString().slice(0, 10));
+    const counts = new Map(days.map(day => [day, 0]));
+    const snapshot = await db.collection('studioPosts').where('firstPublishedDay', '>=', days[0])
+      .where('firstPublishedDay', '<=', days[6]).select('firstPublishedDay').get();
+    for (const doc of snapshot.docs) {
+      const day = doc.get('firstPublishedDay');
+      counts.set(day, counts.get(day) + 1);
+    }
+    return json(days.map(date => ({ date, count: counts.get(date) })));
   },
   'GET image': async ({ db, bucket, params }) => {
     const post = data(await db.collection('studioPosts').doc(id.parse(params.get('id'))).get());

@@ -103,7 +103,8 @@ await mutate(second.id, 1, 'skip');
 await mutate(second.id, 2, 'restore');
 await mutate(first.id, 1, 'approve', { caption: input.caption, hashtags: input.hashtags });
 await call('publish', { payload: { id: first.id, version: 1, platform: 'instagram' } }, 403);
-assert.ok((await call('manual-queue')).items.some(post => post.id === first.id));
+assert.equal((await load())[0].publications['youtube-community'].state, 'manual-ready');
+await call('manual-queue', {}, 404);
 
 await mutate(first.id, 1, 'request', { kind: 'image', instructions: 'Adjust authorized branding', brandingAuthorized: true });
 posts = await load();
@@ -129,10 +130,12 @@ posts = await load();
 const batchPayload = { batchId, posts: posts.map(({ id, version }) => ({ id, version })) };
 await call('approve-batch', { payload: { ...batchPayload, posts: [{ id: first.id, version: 2 }] } }, 409);
 await call('approve-batch', { payload: batchPayload });
-await mutate(first.id, 3, 'manual-published');
-await mutate(first.id, 3, 'manual-published', {}, 409);
-assert.equal((await load())[0].publications['youtube-community'].state, 'published');
-await mutate(first.id, 3, 'save', { caption: 'Locked copy', hashtags: [] }, 409);
+await mutate(first.id, 3, 'approve', { caption: input.caption, hashtags: input.hashtags, platforms: ['bluesky'] }, 400);
+await mutate(first.id, 3, 'approve', { caption: input.caption, hashtags: input.hashtags, platforms: ['facebook'] });
+assert.deepEqual((await load())[0].platforms, ['facebook']);
+assert.equal((await load())[0].version, 4);
+assert.deepEqual((await load())[0].publications, {});
+await call('publish-now', { payload: { id: first.id, version: 3 } }, 403);
 assert.ok((await db.collection('studioAudit').where('postId', '==', first.id).get()).size >= 5);
 console.log('Studio emulator workflow passed.');
 
@@ -206,6 +209,16 @@ try {
   const delivery = (await load())[1].publications;
   assert.equal(delivery.instagram.state, 'published');
   assert.equal(delivery['youtube-community'].state, 'published');
+  const storedDay = (await db.collection('studioPosts').doc(second.id).get()).get('firstPublishedDay');
+  const day = new Date(`${storedDay}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
+  const start = day.toISOString().slice(0, 10);
+  const weekly = await call('weekly-activity', { params: { start } });
+  assert.equal(weekly.length, 7);
+  assert.ok(weekly.find(item => item.date === storedDay).count >= 1);
+  assert.equal((await db.collection('studioPosts').doc(second.id).get()).get('firstPublishedDay'), storedDay);
+  await call('weekly-activity', { token: normal, params: { start } }, 403);
+  await call('weekly-activity', { params: { start: '2026-12-06' } }, 400);
   console.log('Studio mocked PostOnce retry and per-platform delivery passed.');
 } finally {
   globalThis.fetch = realFetch;
