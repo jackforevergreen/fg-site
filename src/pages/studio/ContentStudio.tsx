@@ -8,6 +8,7 @@ import studioLogo from "@/assets/logo.png";
 import { auth, googleProvider } from "@/lib/firebase";
 import { encodePhoto, getStudio, studioRequest, type Batch, type Page, type Post } from "./api";
 
+import { YoutubeBrowserStatus } from "./YoutubeBrowserStatus";
 import { PostingActivity } from "./PostingActivity";
 import { UpcomingPhotos } from "./UpcomingPhotos";
 import { CropPhoto } from "./CropPhoto";
@@ -22,7 +23,7 @@ const platformNames: Record<string, string> = {
 };
 const labels: Record<string, string> = {
   review: "In review", approved: "Approved", skipped: "Skipped", "manual-ready": "Ready for Post now",
-  "browser-queued": "Queued for YouTube browser", "browser-claimed": "YouTube browser job claimed", sending: "Send started", published: "Published", processing: "Processing", pending: "Pending",
+  "browser-queued": "Waiting for Dot’s browser", "browser-claimed": "Claimed by Dot · awaiting confirmation", sending: "Send started", published: "Published", processing: "Processing", pending: "Pending",
   submitted: "Submitted", "needs-attention": "Needs attention", failed: "Failed", cancelled: "Cancelled", scheduled: "Scheduled",
 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
@@ -143,7 +144,17 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
 
   function requestRevision(event: FormEvent) {
     event.preventDefault();
-    if (revision) void mutate("request", { kind: revision, instructions, brandingAuthorized: branding }, "Revision requested from Dot.");
+    if (revision === "image") {
+      void mutate("request", { kind: revision, instructions, brandingAuthorized: branding }, "Revision requested from Dot.");
+    } else if (revision === "caption") {
+      void run(async () => {
+        const response = await studioRequest(user, "rewrite-caption", {}, {
+          ...identity, caption: payload.caption, hashtags: payload.hashtags, instructions,
+        });
+        const suggestion: { caption: string; hashtags: string[] } = await response.json();
+        updateDraft({ ...draft, caption: suggestion.caption, tags: suggestion.hashtags.join(" ") });
+      }, "Caption draft updated. Review it before saving.");
+    }
   }
 
   function postNow() {
@@ -169,6 +180,20 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
   return <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
     <Photo key={`${post.id}-${post.version}`} user={user} post={post} refresh={refresh} />
     <div className="space-y-4">
+      <div role="status" aria-live="polite" className="empty:hidden">
+        {post.pending?.kind === "image" ? <Notice>
+          <div>
+            <p className="font-semibold">Image edit queued for Dot</p>
+            <p className="mt-1 text-sm">Studio checks for the revised image while this post is open.</p>
+            {post.pending.requestedAt && <p className="mt-1 text-sm">Requested {new Date(post.pending.requestedAt).toLocaleString()}</p>}
+            <p className="mt-1 break-words">{post.pending.instructions}</p>
+            <button className="mt-2 min-h-11 underline" disabled={busy} onClick={() => void mutate("cancel-revision", {}, "Revision cancelled.")}>Cancel request</button>
+          </div>
+        </Notice> : post.lastImageEdit && <p className="rounded-xl border border-[#dce5dc] bg-white px-4 py-3 text-sm">
+          <strong>{post.lastImageEdit.state === "completed" ? "Dot image edit delivered" : "Dot image edit cancelled"}</strong>
+          {" · "}{new Date(post.lastImageEdit.updatedAt).toLocaleString()}
+        </p>}
+      </div>
       {(post.warnings.factual.length > 0 || post.warnings.attribution.length > 0) && <Notice>
         <div>
           <h2 className="font-bold">Review warnings</h2>
@@ -178,8 +203,8 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
           </ul>
         </div>
       </Notice>}
-      {post.pending && <Notice>
-        <div><p className="font-semibold">{post.pending.kind === "caption" ? "Caption regeneration" : "Image edit"} requested from Dot</p>
+      {post.pending?.kind === "caption" && <Notice>
+        <div><p className="font-semibold">Caption regeneration requested from Dot</p>
           {post.pending.instructions && <p className="mt-1 break-words">{post.pending.instructions}</p>}
           <button className="mt-2 min-h-11 underline" disabled={busy} onClick={() => void mutate("cancel-revision", {}, "Revision cancelled.")}>Cancel request</button>
         </div>
@@ -219,12 +244,12 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
       <section className="rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-5" aria-label="Revisions">
         <h2 className="mb-3 font-bold">Revisions</h2>
         <div className="flex flex-wrap gap-2">
-          <button className={secondary} disabled={disabled || dirty || !!post.pending} aria-expanded={revision === "caption"}
-            onClick={() => { setRevision(revision === "caption" ? null : "caption"); setInstructions(""); setBranding(false); }}><Sparkles size={16} aria-hidden /> Regenerate caption</button>
+          <button className={secondary} disabled={disabled || post.pending?.kind === "image"} aria-expanded={revision === "caption"}
+            onClick={() => { setRevision(revision === "caption" ? null : "caption"); setInstructions(post.pending?.kind === "caption" ? post.pending.instructions : ""); setBranding(false); }}><Sparkles size={16} aria-hidden /> Regenerate caption</button>
           <button className={secondary} disabled={disabled || dirty || !!post.pending} aria-expanded={revision === "image"}
             onClick={() => { setRevision(revision === "image" ? null : "image"); setInstructions(""); setBranding(false); }}><WandSparkles size={16} aria-hidden /> Request image edit</button>
           <button type="button" className={secondary} disabled={disabled || dirty || !!post.pending} onClick={() => setCropping(true)}>
-            <Crop size={16} aria-hidden /> Crop photo
+            <Crop size={16} aria-hidden /> Edit photo
           </button>
           <label className={`${secondary} relative ${disabled || dirty ? "opacity-45" : "cursor-pointer"}`}>
             <Upload size={16} aria-hidden /> Replace photo
@@ -253,7 +278,7 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
             setCropping(false);
             await reload();
           }} />}
-        {revision && !post.pending && <form className="mt-4 space-y-3" onSubmit={requestRevision}>
+        {revision && (revision === "caption" ? post.pending?.kind !== "image" : !post.pending) && <form className="mt-4 space-y-3" onSubmit={requestRevision}>
           <label className="block space-y-2 text-sm font-semibold">
             <span>{revision === "caption" ? "Regeneration instructions (optional)" : "Image edit instructions"}</span>
             <textarea className={field} value={instructions} onChange={event => setInstructions(event.target.value)}
@@ -263,7 +288,9 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
             <input type="checkbox" className="size-4 accent-[#175c3d]" checked={branding} onChange={event => setBranding(event.target.checked)} />
             I authorize the branding changes described above.
           </label>}
-          <button className={primary} disabled={disabled || dirty}>Send request to Dot</button>
+          <button className={primary} disabled={disabled || (revision === "image" && dirty)}>
+            {revision === "caption" ? (busy ? "Rewriting…" : "Rewrite draft") : "Send request to Dot"}
+          </button>
         </form>}
       </section>
       <section className="rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-5" aria-label="Publication status">
@@ -281,7 +308,9 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
             return <li key={platform} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
               <div><p className="font-semibold">{platformNames[platform] || platform}</p><p className="text-[#597062]">{labels[status?.state] || status?.state || (post.state === "approved" ? "Ready" : "Awaiting approval")}</p></div>
               {status?.url && <a className={secondary} href={status.url} target="_blank" rel="noreferrer">View post</a>}
-              {!youtube && post.state === "approved" && !complete && <button className={secondary} disabled={busy || dirty || (!post.livePublishing && !status?.remoteId)}
+              {youtube && (status?.state === "browser-queued" || status?.state === "browser-claimed") &&
+                <button className={secondary} disabled={busy} onClick={() => void run(() => reload(), "YouTube status refreshed.")}>Check status</button>}
+              {!youtube && post.state === "approved" && (!complete || (status?.state === "published" && status.remoteId && !status.url)) && <button className={secondary} disabled={busy || dirty || (!post.livePublishing && !status?.remoteId)}
                 onClick={() => delivery(platform, !!status?.remoteId)}>{status?.remoteId ? "Check status" : status ? "Resume send" : "Send to PostOnce"}</button>}
             </li>;
           })}
@@ -294,7 +323,7 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
 type RunPhoto = { id: string; version: number; order: number; caption: string; platforms: string[] };
 type PublishingRun = {
   id: string; day: string; startedAt: number;
-  items: (RunPhoto & { statuses: Record<string, string> })[];
+  items: (RunPhoto & { statuses: Record<string, string>; links: Record<string, string> })[];
 };
 const runDate = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
@@ -321,8 +350,14 @@ function PublishingLog({ runs, open, busy }: { runs: PublishingRun[]; open: (id:
               <button className="text-left font-semibold text-[#175c3d] underline" disabled={busy} onClick={() => open(item.id)}>
                 Photo {item.order + 1}
               </button>
-              <span className="ml-2 text-[#597062]">{item.platforms.map(name =>
-                `${platformNames[name] || name}: ${labels[item.statuses[name]] || item.statuses[name]}`).join(" · ")}</span>
+              <ul className="ml-2 inline-flex flex-wrap gap-x-3 gap-y-1 text-[#597062]">
+                {item.platforms.map(name => {
+                  const label = `${platformNames[name] || name}: ${labels[item.statuses[name]] || item.statuses[name]}`;
+                  const link = item.links?.[name];
+                  return <li key={name}>{link ? <a href={link} target="_blank" rel="noreferrer"
+                    className="text-[#175c3d] underline">{label}</a> : label}</li>;
+                })}
+              </ul>
             </li>)}
           </ul>
         </li>;
@@ -386,6 +421,35 @@ function Workspace({ user }: { user: User }) {
 
   const index = posts.findIndex(post => post.id === selected);
   const post = posts[index];
+  const pendingImagePostId = post?.pending?.kind === "image" ? post.id : undefined;
+  const pendingImageVersion = post?.version;
+  useEffect(() => {
+    if (!batchId || !pendingImagePostId || pendingImageVersion === undefined || busy || loading) return;
+    const controller = new AbortController();
+    const version = pendingImageVersion;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const next = await getStudio<Post[]>(user, "posts", { batchId }, controller.signal);
+        const updated = next.find(item => item.id === pendingImagePostId);
+        if (!controller.signal.aborted && updated && updated.version > version) {
+          setPosts(current => current.map(item =>
+            item.id === updated.id && item.version === version ? updated : item));
+        }
+      } finally {
+        if (!controller.signal.aborted) schedule();
+      }
+    }
+    function schedule() {
+      timer = setTimeout(() => { void poll().catch(() => {}); }, 15_000);
+    }
+    schedule();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [batchId, busy, loading, pendingImagePostId, pendingImageVersion, user]);
+
   const reviewable = posts.filter(post => post.state === "review" && !post.pending);
   const reviewed = posts.filter(post => post.state === "approved").length;
   const draftKey = post && `${post.id}:${post.version}`;
@@ -496,6 +560,7 @@ function Workspace({ user }: { user: User }) {
         }, "Studio refreshed.")}><RefreshCw size={16} aria-hidden /> Refresh</button>
       </div>
       <PostingActivity user={user} revision={activityRevision} />
+      <YoutubeBrowserStatus user={user} revision={activityRevision} />
       {error && <div className="mb-4"><Notice>{error}</Notice></div>}
       <p role="status" className={status ? "mb-4 rounded-xl bg-[#e4f1e5] px-4 py-3 text-sm text-[#175c3d]" : "sr-only"}>{status}</p>
         <section className="mb-5 flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-5" aria-label="Batch controls">

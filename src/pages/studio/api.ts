@@ -14,7 +14,8 @@ export type Post = {
   youtubeBrowser: boolean;
   hasCrop: boolean;
   publications: Record<string, { state: string; remoteId?: string; url?: string }>;
-  pending: { kind: "caption" | "image"; instructions: string } | null;
+  pending: { kind: "caption" | "image"; instructions: string; requestedAt?: number } | null;
+  lastImageEdit?: { state: "completed" | "cancelled"; updatedAt: number } | null;
 };
 
 export async function studioRequest(user: User, action: string, params: Record<string, string> = {}, body?: object, signal?: AbortSignal) {

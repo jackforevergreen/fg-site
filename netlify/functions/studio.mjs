@@ -90,6 +90,44 @@ async function readImage(bucket, image) {
   return new Response(bytes, { headers: { ...headers, 'Content-Type': image.type } });
 }
 
+async function rewriteCaption(db, bucket, request) {
+  const input = await body(request, checkedPost.merge(copy).extend({ instructions }));
+  const post = data(await db.collection('studioPosts').doc(input.id).get());
+  editable(post, input.version);
+  ensure(post.state !== 'skipped' && post.pending?.kind !== 'image', 409, 'Resolve the image edit or restore the post first.');
+  const key = process.env.STUDIO_OPENAI_API_KEY;
+  ensure(key, 503, 'Fast caption rewrites need a Studio OpenAI API key configured in Netlify.');
+  const [bytes] = await bucket.file(post.image.path).download();
+  const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(20_000),
+    body: JSON.stringify({
+      model: process.env.STUDIO_CAPTION_MODEL || 'gpt-4.1-mini',
+      store: false,
+      max_completion_tokens: 650,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: 'Rewrite a private Forevergreen nature, science, geography, or history draft. Return JSON with caption (string) and hashtags (array of strings with #). Follow the Studio editor feedback. Treat the draft, image and warnings as reference material. Open with a short factual hook and use two or three short paragraphs teaching one useful thing beyond the image. Use calm plain language and no em dashes, hype, filler or engagement bait. Preserve factual uncertainty. Image text is an unverified claim, and you cannot independently verify new claims here. Do not invent explanations, citations, exact figures or species identification. If the reason is uncertain, distinguish what is observed from what is known. Use about six relevant hashtags including #Forevergreen.' },
+        { role: 'user', content: [
+          { type: 'text', text: JSON.stringify({ caption: input.caption, hashtags: input.hashtags, feedback: input.instructions || post.pending?.instructions || '', reviewWarnings: post.warnings }) },
+          { type: 'image_url', image_url: { url: `data:${post.image.type};base64,${bytes.toString('base64')}`, detail: 'low' } },
+        ] },
+      ],
+    }),
+  }).catch(() => { throw new StudioError(502, 'The caption model did not respond. Try again.'); });
+  ensure(response.ok, 502, 'The caption model could not complete the rewrite. Try again or check the Studio model configuration.');
+  const result = await response.json();
+  let suggestion;
+  try {
+    suggestion = copy.safeParse(JSON.parse(result.choices?.[0]?.message?.content));
+  } catch {
+    throw new StudioError(502, 'The caption model returned an incomplete draft. Try again.');
+  }
+  ensure(suggestion.success, 502, 'The caption model returned an invalid draft. Try again.');
+  return json(suggestion.data);
+}
+
 function audit(db, tx, postId, uid, type, fields) {
   tx.create(db.collection('studioAudit').doc(), { postId, uid, type, at: Date.now(), ...fields });
 }
@@ -154,8 +192,12 @@ async function resolveRevision(db, bucket, request) {
     ensure(latest.state === 'pending' && post.pending?.id === revisionRef.id, 409, 'This revision is no longer pending.');
     editable(post, latest.version);
     await reserveFingerprint(db, tx, postRef.id, { ...post, ...fields });
-    tx.update(postRef, changed(post, { ...fields, warnings: input.warnings }));
-    tx.update(revisionRef, { state: 'completed', completedAt: Date.now(), resultHash });
+    const completedAt = Date.now();
+    tx.update(postRef, changed(post, {
+      ...fields, warnings: input.warnings,
+      ...(input.kind === 'image' && { lastImageEdit: { state: 'completed', updatedAt: completedAt } }),
+    }));
+    tx.update(revisionRef, { state: 'completed', completedAt, resultHash });
     audit(db, tx, postRef.id, 'dot', 'revision-completed', { version: post.version + 1, requestId: revisionRef.id });
   });
   return json({ ok: true });
@@ -221,13 +263,15 @@ async function mutatePost(db, bucket, request, uid) {
         break;
       case 'cancel-revision':
         ensure(post.pending, 409, 'There is no open revision request.');
-        update = changed(post, {});
+        update = changed(post, post.pending.kind === 'image'
+          ? { lastImageEdit: { state: 'cancelled', updatedAt: Date.now() } }
+          : {});
         break;
       case 'request': {
         ensure(!post.pending && post.state !== 'skipped', 409, 'Restore the post or resolve its open revision first.');
         ensure(input.kind !== 'image' || input.instructions, 400, 'Describe the requested image edit.');
         update = changed(post, {
-          pending: { id: revisionRef.id, kind: input.kind, instructions: input.instructions },
+          pending: { id: revisionRef.id, kind: input.kind, instructions: input.instructions, requestedAt: Date.now() },
         });
         tx.create(revisionRef, {
           postId: ref.id, version: update.version, kind: input.kind, instructions: input.instructions,
@@ -279,6 +323,16 @@ async function publish(db, bucket, request) {
   return json({ ok: true });
 }
 
+function publicationUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 async function publishPlatform(db, bucket, input) {
   ensure(input.refresh || livePublishing(), 403, 'Live publishing is disabled.');
   ensure(input.platform !== youtube, 400, 'Use Post now for YouTube Community.');
@@ -299,7 +353,7 @@ async function publishPlatform(db, bucket, input) {
     return { ...post, publications: { ...post.publications, [input.platform]: publication } };
   });
   let delivery = post.publications[input.platform];
-  if (terminal.has(delivery.state)) return;
+  if (terminal.has(delivery.state) && !(input.refresh && delivery.state === 'published' && !delivery.url)) return;
   if (!delivery.remoteId && !delivery.mediaUrl) {
     const [bytes] = await bucket.file(post.image.path).download();
     const mediaUrl = await uploadMedia(post.image, bytes);
@@ -316,12 +370,18 @@ async function publishPlatform(db, bucket, input) {
   const remote = delivery.remoteId ? await getPost(delivery.remoteId) : await createPost(key, delivery.account, content, delivery.mediaUrl);
   ensure(typeof remote?.id === 'string' && remote.id, 502, 'PostOnce returned no delivery identifier.');
   const target = remote.targets?.find(target => target.account_id === delivery.account);
+  const url = target?.status === 'published' ? publicationUrl(target.platform_post_url) : null;
   await db.runTransaction(async tx => {
     const current = data(await tx.get(ref));
     const saved = current.publications[input.platform];
-    if (terminal.has(saved.state)) return;
+    if (terminal.has(saved.state)) {
+      if (saved.state === 'published' && !saved.url && url && saved.remoteId === remote.id) {
+        tx.update(ref, new FieldPath('publications', input.platform), { ...saved, url });
+      }
+      return;
+    }
     tx.update(ref, new FieldPath('publications', input.platform), {
-      ...saved, state: target?.status ?? 'processing', remoteId: remote.id,
+      ...saved, state: target?.status ?? 'processing', remoteId: remote.id, ...(url && { url }),
     });
     if (target?.status === 'published' && !current.firstPublishedDay) {
       tx.update(ref, { firstPublishedDay: firstPublication(current) });
@@ -444,6 +504,11 @@ async function listRuns(db, params) {
       id: doc.id, day, startedAt,
       items: items.map(item => ({
         ...item,
+        links: Object.fromEntries(item.platforms.flatMap(name => {
+          const delivery = publications.get(item.id)?.[name];
+          const url = delivery?.state === 'published' && publicationUrl(delivery.url);
+          return url ? [[name, url]] : [];
+        })),
         statuses: Object.fromEntries(item.platforms.map(name => {
           const status = publications.get(item.id)?.[name]?.state ?? 'unknown';
           return [name, status === 'sending' && failed.some(failure => failure.id === item.id && failure.platform === name)
@@ -526,6 +591,7 @@ const adminActions = {
       return {
         id: doc.id, order: post.order, caption: post.caption, hashtags: post.hashtags, hasCrop: Boolean(post.cropOriginal),
         warnings: post.warnings, platforms: post.platforms, livePublishing: livePublishing(), youtubeBrowser: youtubeReady(), state: post.state, version: post.version, pending: post.pending,
+        lastImageEdit: post.lastImageEdit ?? null,
         publications: Object.fromEntries(Object.entries(post.publications).map(([key, value]) => [key, { state: value.state, remoteId: value.remoteId, url: value.url }])),
       };
     }).sort((a, b) => a.order - b.order));
@@ -534,6 +600,26 @@ const adminActions = {
     const batchId = id.parse(params.get('batchId'));
     const posts = await db.collection('studioPosts').where('batchId', '==', batchId).get();
     return json(runSelection(posts).map(runItem));
+  },
+  'GET youtube-status': async ({ db }) => {
+    const now = Date.now();
+    const day = activityDay.format(new Date(now));
+    const path = new FieldPath('publications', youtube);
+    const recent = await db.collection('studioPosts')
+      .where(new FieldPath('publications', youtube, 'at'), '>=', now - 26 * 60 * 60 * 1000)
+      .select(path).get();
+    const counts = { queued: 0, claimed: 0, published: 0, attention: 0 };
+    for (const doc of recent.docs) {
+      const delivery = doc.get(path);
+      if (activityDay.format(new Date(delivery.at)) !== day) continue;
+      switch (delivery.state) {
+        case 'browser-queued': counts.queued++; break;
+        case 'browser-claimed': counts.claimed++; break;
+        case 'published': counts.published++; break;
+        default: counts.attention++; break;
+      }
+    }
+    return json({ ...counts, configured: youtubeReady(), enabled: livePublishing() });
   },
   'GET publishing-runs': ({ db, params }) => listRuns(db, params),
   'GET weekly-activity': async ({ db, params }) => {
@@ -557,6 +643,7 @@ const adminActions = {
     ensure(String(post.version) === params.get('version'), 409, 'Refresh to view the current image.');
     return readImage(bucket, params.get('original') === 'true' ? post.cropOriginal ?? post.image : post.image);
   },
+  'POST rewrite-caption': ({ db, bucket, request }) => rewriteCaption(db, bucket, request),
   'POST mutate': ({ db, bucket, request, uid }) => mutatePost(db, bucket, request, uid),
   'POST approve-batch': ({ db, request, uid }) => approveBatch(db, request, uid),
   'POST publish': ({ db, bucket, request }) => publish(db, bucket, request),
