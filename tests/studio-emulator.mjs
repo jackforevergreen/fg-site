@@ -263,3 +263,26 @@ assert.deepEqual(runLog[0].items.map(item => item.statuses['youtube-community'])
 ]);
 process.env.STUDIO_LIVE_PUBLISHING = 'false';
 console.log('Studio batch selection, duplicate run protection and publishing log passed.');
+
+const croppedImage = {
+  type: 'image/png',
+  base64: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAQAAABeK7cBAAAADUlEQVR42mP4z8DwHwADAgH/4ncRmAAAAABJRU5ErkJggg==',
+};
+const cropInput = { id: first.id, version: 4, operation: 'crop', image: croppedImage };
+const originalParams = { id: first.id, version: '5', original: 'true' };
+await call('mutate', { token: normal, payload: cropInput }, 403);
+await call('mutate', { payload: cropInput });
+await call('mutate', { payload: cropInput }, 409);
+const croppedPost = (await load())[0];
+assert.equal(croppedPost.version, 5);
+assert.equal(croppedPost.state, 'review');
+assert.equal(croppedPost.hasCrop, true);
+assert.deepEqual(croppedPost.warnings, flags);
+assert.equal(await call('image', { params: { id: first.id, version: '5' } }), croppedImage.base64);
+assert.equal(await call('image', { params: originalParams }), image.base64);
+await call('image', { token: normal, params: originalParams }, 403);
+await mutate(first.id, 5, 'restore-original');
+assert.equal((await load())[0].hasCrop, false);
+assert.equal(await call('image', { params: { id: first.id, version: '6' } }), image.base64);
+await call('mutate', { payload: { ...cropInput, id: second.id, version: 5 } }, 409);
+console.log('Studio crop authorization, review reset, original preservation, and restore passed.');

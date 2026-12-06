@@ -141,8 +141,8 @@ async function resolveRevision(db, bucket, request) {
   const revisionRef = db.collection('studioRevisions').doc(input.requestId);
   const revision = data(await revisionRef.get());
   ensure(revision.kind === input.kind, 409, 'Revision kind does not match.');
-  const fields = input.kind === 'caption' ? copy.parse(input) : { image: await storeImage(bucket, await submittedImage(input)) };
-  const resultHash = hash(fields, input.warnings);
+  const fields = input.kind === 'caption' ? copy.parse(input) : { image: await storeImage(bucket, await submittedImage(input)), cropOriginal: null };
+  const resultHash = hash(input.kind === 'image' ? { image: fields.image } : fields, input.warnings);
   await db.runTransaction(async tx => {
     const latest = data(await tx.get(revisionRef));
     if (latest.state === 'completed') {
@@ -165,6 +165,8 @@ const mutation = z.discriminatedUnion('operation', [
   checkedPost.merge(copy).extend({ operation: z.literal('save'), platforms: destinations.optional() }),
   checkedPost.merge(copy).extend({ operation: z.literal('approve'), platforms: destinations.optional() }),
   checkedPost.extend({ operation: z.literal('replace'), image: photo }),
+  checkedPost.extend({ operation: z.literal('crop'), image: photo }),
+  checkedPost.extend({ operation: z.literal('restore-original') }),
   checkedPost.extend({ operation: z.literal('skip') }),
   checkedPost.extend({ operation: z.literal('restore') }),
   checkedPost.extend({ operation: z.literal('cancel-revision') }),
@@ -177,7 +179,7 @@ async function mutatePost(db, bucket, request, uid) {
   const input = await body(request, mutation);
   const ref = db.collection('studioPosts').doc(input.id);
   const revisionRef = db.collection('studioRevisions').doc();
-  const image = input.operation === 'replace' ? await storeImage(bucket, input.image) : null;
+  const image = 'image' in input ? await storeImage(bucket, input.image) : null;
   await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
     editable(post, input.version);
@@ -198,7 +200,17 @@ async function mutatePost(db, bucket, request, uid) {
         break;
       }
       case 'replace':
-        update = changed(post, { image, warnings: { ...post.warnings, attribution: [...post.warnings.attribution.slice(0, 19), 'Confirm usage rights and credit for the replacement image.'] } });
+        update = changed(post, { image, cropOriginal: null, warnings: { ...post.warnings, attribution: [...post.warnings.attribution.slice(0, 19), 'Confirm usage rights and credit for the replacement image.'] } });
+        break;
+      case 'crop':
+      case 'restore-original':
+        ensure(!post.pending && post.state !== 'skipped', 409, 'Resolve the post state before cropping.');
+        if (input.operation === 'crop') {
+          update = image.path === post.image.path ? {} : changed(post, { image, cropOriginal: post.cropOriginal ?? post.image });
+        } else {
+          ensure(post.cropOriginal, 409, 'This photo has no crop to restore.');
+          update = changed(post, { image: post.cropOriginal, cropOriginal: null });
+        }
         break;
       case 'skip':
         update = { ...changed(post, {}), state: 'skipped' };
@@ -512,7 +524,7 @@ const adminActions = {
     return json(snapshot.docs.map(doc => {
       const post = doc.data();
       return {
-        id: doc.id, order: post.order, caption: post.caption, hashtags: post.hashtags,
+        id: doc.id, order: post.order, caption: post.caption, hashtags: post.hashtags, hasCrop: Boolean(post.cropOriginal),
         warnings: post.warnings, platforms: post.platforms, livePublishing: livePublishing(), youtubeBrowser: youtubeReady(), state: post.state, version: post.version, pending: post.pending,
         publications: Object.fromEntries(Object.entries(post.publications).map(([key, value]) => [key, { state: value.state, remoteId: value.remoteId, url: value.url }])),
       };
@@ -543,7 +555,7 @@ const adminActions = {
   'GET image': async ({ db, bucket, params }) => {
     const post = data(await db.collection('studioPosts').doc(id.parse(params.get('id'))).get());
     ensure(String(post.version) === params.get('version'), 409, 'Refresh to view the current image.');
-    return readImage(bucket, post.image);
+    return readImage(bucket, params.get('original') === 'true' ? post.cropOriginal ?? post.image : post.image);
   },
   'POST mutate': ({ db, bucket, request, uid }) => mutatePost(db, bucket, request, uid),
   'POST approve-batch': ({ db, request, uid }) => approveBatch(db, request, uid),

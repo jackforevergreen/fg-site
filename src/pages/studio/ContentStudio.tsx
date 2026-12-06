@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { onIdTokenChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import {
-  ArrowLeft, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, Download,
+  ArrowLeft, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, Crop, Download,
   Images, LockKeyhole, LogOut, RefreshCw, Sparkles, Upload, WandSparkles,
 } from "lucide-react";
 import studioLogo from "@/assets/logo.png";
@@ -10,6 +10,7 @@ import { encodePhoto, getStudio, studioRequest, type Batch, type Page, type Post
 
 import { PostingActivity } from "./PostingActivity";
 import { UpcomingPhotos } from "./UpcomingPhotos";
+import { CropPhoto } from "./CropPhoto";
 
 const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#23764e] disabled:cursor-not-allowed disabled:opacity-45";
 const primary = `${button} bg-[#175c3d] text-white`;
@@ -121,6 +122,7 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
   const [revision, setRevision] = useState<"caption" | "image" | null>(null);
   const [instructions, setInstructions] = useState("");
   const [branding, setBranding] = useState(false);
+  const [cropping, setCropping] = useState(false);
   const dirty = hasChanges(draft, post);
   const ready = initialDraft(post).platforms.filter(name => {
     const status = post.publications[name];
@@ -221,6 +223,9 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
             onClick={() => { setRevision(revision === "caption" ? null : "caption"); setInstructions(""); setBranding(false); }}><Sparkles size={16} aria-hidden /> Regenerate caption</button>
           <button className={secondary} disabled={disabled || dirty || !!post.pending} aria-expanded={revision === "image"}
             onClick={() => { setRevision(revision === "image" ? null : "image"); setInstructions(""); setBranding(false); }}><WandSparkles size={16} aria-hidden /> Request image edit</button>
+          <button type="button" className={secondary} disabled={disabled || dirty || !!post.pending} onClick={() => setCropping(true)}>
+            <Crop size={16} aria-hidden /> Crop photo
+          </button>
           <label className={`${secondary} relative ${disabled || dirty ? "opacity-45" : "cursor-pointer"}`}>
             <Upload size={16} aria-hidden /> Replace photo
             <input type="file" aria-label="Upload replacement image" accept="image/jpeg,image/png,image/webp" disabled={disabled || dirty}
@@ -236,6 +241,18 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
               }} />
           </label>
         </div>
+        {cropping && <CropPhoto user={user} post={post} close={() => setCropping(false)}
+          save={async file => {
+            const image = await encodePhoto(file);
+            await studioRequest(user, "mutate", {}, { ...identity, operation: "crop", image });
+            setCropping(false);
+            await reload();
+          }}
+          restore={async () => {
+            await studioRequest(user, "mutate", {}, { ...identity, operation: "restore-original" });
+            setCropping(false);
+            await reload();
+          }} />}
         {revision && !post.pending && <form className="mt-4 space-y-3" onSubmit={requestRevision}>
           <label className="block space-y-2 text-sm font-semibold">
             <span>{revision === "caption" ? "Regeneration instructions (optional)" : "Image edit instructions"}</span>

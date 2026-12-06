@@ -96,3 +96,7 @@ Select a batch and click **Post next 3**. Studio shows up to three approved, uns
 Preview deploys can publish if they have live publishing enabled and real destination credentials. Use a staging Firebase project and test destinations when testing a real send, or use the emulator workflow for a dry run with mocked providers. Avoid pointing a live-enabled preview at the production publishing queue.
 
 **Next 3 days** opens with the selected batch and preloads previews for up to nine unsent photos in batch order. Each day shows up to three photos, including drafts that still need review. Click a preview to open that photo. These are review slots and do not schedule publishing. Dot's existing Drive importer supplies the drafts.
+
+### Crop photo
+
+Use **Crop photo** on an unsent post to frame its current source image as Original, 1:1, 4:5, 3:4, or 9:16. Drag the preview or use the sliders. Saving a crop creates a new review version and preserves the source image in private Storage so **Restore original** can recover it. The revised photo keeps its caption and review warnings and needs fresh approval. Replacing the image starts a new crop source.
