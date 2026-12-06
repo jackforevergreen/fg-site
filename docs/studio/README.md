@@ -86,3 +86,11 @@ Before claiming, check that the browser is signed in and can open the correct ch
 ## Posting activity
 
 The week runs Monday through Sunday in Eastern time. Each Studio photo is counted once, on the date its first destination is confirmed published. For PostOnce jobs, **Check status** records publication once PostOnce reports success. The chart starts collecting new confirmations with this feature. Existing historical posts without a confirmation date are excluded.
+
+### Post next 3
+
+Select a batch and click **Post next 3**. Studio shows up to three approved, unsent photos in batch order and lists every selected destination before you confirm. The approval versions and order are checked again on the server. If a selected platform lacks its publishing configuration, the run stops before reserving any jobs.
+
+**Posting run log** shows the last photo selected, the photos published in order, and delivery status for each destination. Queued, claimed, or failed work stays visible in the original run. A later run picks up the next eligible photos without restarting previous deliveries. For PostOnce, use the individual post's **Check status** or **Resume send** control as appropriate. A queued YouTube job remains pending until the browser worker records its verified permalink.
+
+Preview deploys can publish if they have live publishing enabled and real destination credentials. Use a staging Firebase project and test destinations when testing a real send, or use the emulator workflow for a dry run with mocked providers. Avoid pointing a live-enabled preview at the production publishing queue.

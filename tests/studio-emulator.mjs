@@ -224,3 +224,42 @@ try {
   globalThis.fetch = realFetch;
   process.env.STUDIO_LIVE_PUBLISHING = 'false';
 }
+
+const runBatchId = `run-${runId}`;
+const queuedPhotos = [];
+for (let index = 0; index < 4; index++) {
+  queuedPhotos.push(await submit({
+    ...input,
+    batchId: runBatchId,
+    batchName: 'Publishing run fixture',
+    platforms: ['youtube-community'],
+    sourceId: `run-${runId}-${index}`,
+    caption: `Run fixture ${runId} photo ${index + 1}`,
+  }));
+}
+const checked = queuedPhotos.map(({ id }) => ({ id, version: 1 }));
+await call('approve-batch', { payload: { batchId: runBatchId, posts: checked } });
+const params = { batchId: runBatchId };
+const nextPosts = await call('next-posts', { params });
+assert.deepEqual(nextPosts.map(({ id, version }) => ({ id, version })), checked.slice(0, 3));
+const runRequest = { batchId: runBatchId, runId: randomUUID(), posts: checked.slice(0, 3) };
+await call('publish-next', { payload: runRequest }, 403);
+process.env.STUDIO_LIVE_PUBLISHING = 'true';
+await call('publish-next', { token: normal, payload: runRequest }, 403);
+await call('publish-next', { payload: { ...runRequest, posts: checked.slice(1) } }, 409);
+await call('publish-next', { payload: runRequest });
+await call('publish-next', { payload: runRequest });
+await call('publish-next', { payload: { ...runRequest, runId: randomUUID() } }, 409);
+assert.deepEqual((await call('next-posts', { params })).map(({ id }) => id), [checked[3].id]);
+const workerToken = process.env.STUDIO_YOUTUBE_WORKER_TOKEN;
+const job = { ...checked[0], claimId: randomUUID() };
+await call('youtube-claim', { token: workerToken, payload: job });
+await call('youtube-complete', { token: workerToken, payload: { ...job, url: 'https://www.youtube.com/post/fixture-run' } });
+const runLog = await call('publishing-runs', { params });
+assert.equal(runLog.length, 1);
+assert.equal(runLog[0].id, runRequest.runId);
+assert.deepEqual(runLog[0].items.map(item => item.statuses['youtube-community']), [
+  'published', 'browser-queued', 'browser-queued',
+]);
+process.env.STUDIO_LIVE_PUBLISHING = 'false';
+console.log('Studio batch selection, duplicate run protection and publishing log passed.');

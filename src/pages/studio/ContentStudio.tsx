@@ -21,7 +21,7 @@ const platformNames: Record<string, string> = {
 const labels: Record<string, string> = {
   review: "In review", approved: "Approved", skipped: "Skipped", "manual-ready": "Ready for Post now",
   "browser-queued": "Queued for YouTube browser", "browser-claimed": "YouTube browser job claimed", sending: "Send started", published: "Published", processing: "Processing", pending: "Pending",
-  submitted: "Submitted", failed: "Failed", cancelled: "Cancelled", scheduled: "Scheduled",
+  submitted: "Submitted", "needs-attention": "Needs attention", failed: "Failed", cancelled: "Cancelled", scheduled: "Scheduled",
 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
 
@@ -273,6 +273,46 @@ function Review({ user, post, draft, updateDraft, busy, run, reload, refresh }: 
   </div>;
 }
 
+type RunPhoto = { id: string; version: number; order: number; caption: string; platforms: string[] };
+type PublishingRun = {
+  id: string; day: string; startedAt: number;
+  items: (RunPhoto & { statuses: Record<string, string> })[];
+};
+const runDate = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+});
+
+function PublishingLog({ runs, open, busy }: { runs: PublishingRun[]; open: (id: string) => void; busy: boolean }) {
+  if (!runs.length) return null;
+  return <details className="mb-5 rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-5">
+    <summary className="cursor-pointer font-bold">Posting run log</summary>
+    <ul className="mt-3 space-y-4">
+      {runs.map(run => {
+        const fullyPublished = (item: PublishingRun["items"][number]) =>
+          item.platforms.every(name => item.statuses[name] === "published");
+        const gap = run.items.findIndex(item => !fullyPublished(item));
+        const completedThrough = gap === -1 ? run.items[run.items.length - 1] : run.items[gap - 1];
+        return <li key={run.id} className="rounded-xl border border-[#dce5dc] p-3">
+          <p className="font-semibold">{runDate.format(run.startedAt)} ET</p>
+          <p className="mt-1 text-sm text-[#597062]">
+            Last selected: Photo {run.items[run.items.length - 1].order + 1} · {completedThrough
+              ? `Published through photo ${completedThrough.order + 1}` : "First photo still incomplete"}
+          </p>
+          <ul className="mt-2 space-y-2 text-sm">
+            {run.items.map(item => <li key={item.id}>
+              <button className="text-left font-semibold text-[#175c3d] underline" disabled={busy} onClick={() => open(item.id)}>
+                Photo {item.order + 1}
+              </button>
+              <span className="ml-2 text-[#597062]">{item.platforms.map(name =>
+                `${platformNames[name] || name}: ${labels[item.statuses[name]] || item.statuses[name]}`).join(" · ")}</span>
+            </li>)}
+          </ul>
+        </li>;
+      })}
+    </ul>
+  </details>;
+}
+
 function Workspace({ user }: { user: User }) {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [batchCursor, setBatchCursor] = useState<string | null>(null);
@@ -281,6 +321,7 @@ function Workspace({ user }: { user: User }) {
   const [selected, setSelected] = useState("");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [activityRevision, setActivityRevision] = useState(0);
+  const [runLog, setRunLog] = useState<{ batchId: string; runs: PublishingRun[] }>({ batchId: "", runs: [] });
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -315,6 +356,15 @@ function Workspace({ user }: { user: User }) {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [batchId, user]);
+
+  useEffect(() => {
+    if (!batchId) return;
+    const controller = new AbortController();
+    getStudio<PublishingRun[]>(user, "publishing-runs", { batchId }, controller.signal)
+      .then(runs => { if (!controller.signal.aborted) setRunLog({ batchId, runs }); })
+      .catch(failure => { if (!controller.signal.aborted) setError(errorText(failure)); });
+    return () => controller.abort();
+  }, [user, batchId, activityRevision]);
 
   const index = posts.findIndex(post => post.id === selected);
   const post = posts[index];
@@ -372,6 +422,33 @@ function Workspace({ user }: { user: User }) {
     }, "Batch approved.");
   }
 
+  async function postNext() {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const candidates = await getStudio<RunPhoto[]>(user, "next-posts", { batchId });
+      if (!candidates.length) {
+        setStatus("No approved, unsent photos in this batch.");
+        return;
+      }
+      const preview = candidates.map(item =>
+        `Photo ${item.order + 1}: ${item.platforms.map(name => platformNames[name] || name).join(", ")}`).join("\n");
+      if (!window.confirm(`Start live publishing for these ${candidates.length} photos?\n\n${preview}`)) return;
+      const response = await studioRequest(user, "publish-next", {}, {
+        batchId, runId: crypto.randomUUID(), posts: candidates.map(({ id, version }) => ({ id, version })),
+      });
+      const result: { failed: { id: string; platform: string }[] } = await response.json();
+      await refreshPosts();
+      setStatus(result.failed.length ? "Run recorded. Some deliveries need attention." : "Run recorded. Check the log for delivery progress.");
+    } catch (failure) {
+      setError(errorText(failure));
+      await refreshPosts().catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function changeBatch(id: string) {
     if (id !== batchId) {
       setPosts([]);
@@ -418,9 +495,13 @@ function Workspace({ user }: { user: User }) {
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <p className="text-sm font-medium text-[#597062]">{reviewed} of {posts.length} approved</p>
+            <button className={primary} disabled={busy || loading || dirty || !posts.some(item => item.livePublishing && item.state === "approved" &&
+              Object.values(item.publications).every(delivery => delivery.state === "manual-ready"))}
+              onClick={() => void postNext()}>Post next 3</button>
             <button className={secondary} disabled={busy || loading || !reviewable.length || dirty} onClick={approveAll}><Check size={16} aria-hidden /> Approve batch</button>
           </div>
         </section>
+        <PublishingLog runs={runLog.batchId === batchId ? runLog.runs : []} open={setSelected} busy={busy} />
         {loading ? <p className="py-10 text-center text-sm text-[#597062]" role="status">Loading photos…</p> : post ? <>
           <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
