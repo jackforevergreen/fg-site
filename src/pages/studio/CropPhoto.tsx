@@ -10,8 +10,8 @@ const action = "min-h-11 rounded-xl px-4 text-sm font-semibold disabled:opacity-
 const secondary = `${action} border border-[#dce5dc]`;
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
 
-export function CropPhoto({ user, post, close, save, restore }: {
-  user: User; post: Post; close: () => void; save: (file: File) => Promise<void>; restore: () => Promise<void>;
+export function CropPhoto({ user, post, slide, close, save, restore }: {
+  user: User; post: Post; slide?: number; close: () => void; save: (file: File) => Promise<void>; restore: () => Promise<void>;
 }) {
   const [source, setSource] = useState<{ url: string; type: string }>();
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -31,7 +31,7 @@ export function CropPhoto({ user, post, close, save, restore }: {
   useEffect(() => {
     const controller = new AbortController();
     let url = "";
-    studioRequest(user, "image", { id: post.id, version: String(post.version) }, undefined, controller.signal)
+    studioRequest(user, "image", { id: post.id, version: String(post.version), ...(slide !== undefined && { slide: String(slide) }) }, undefined, controller.signal)
       .then(response => response.blob())
       .then(blob => {
         if (controller.signal.aborted) return;
@@ -40,7 +40,7 @@ export function CropPhoto({ user, post, close, save, restore }: {
       })
       .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [user, post.id, post.version]);
+  }, [user, post.id, post.version, slide]);
 
   const aspect = choices[ratio] || (size.width && size.height ? size.width / size.height : 1);
   const freeform = ratio === "Custom";

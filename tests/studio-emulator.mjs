@@ -286,3 +286,89 @@ assert.equal((await load())[0].hasCrop, false);
 assert.equal(await call('image', { params: { id: first.id, version: '6' } }), image.base64);
 await call('mutate', { payload: { ...cropInput, id: second.id, version: 5 } }, 409);
 console.log('Studio crop authorization, review reset, original preservation, and restore passed.');
+
+const folderNumber = 1176;
+const folderName = '1176 Incredible Size Difference in Ocean Species';
+const fixtures = process.env.STUDIO_TEST_1176_FIXTURES?.split(',') ?? [];
+const bytes = fixtures.length === 2
+  ? await Promise.all(fixtures.map(async file => Buffer.from(await (await import('node:fs/promises')).readFile(file, 'utf8'), 'base64')))
+  : [Buffer.from(image.base64, 'base64'), Buffer.concat([Buffer.from(image.base64, 'base64'), Buffer.from([1])])];
+const files = bytes.map((value, index) => ({
+  id: `carousel-${runId}-${index}`, name: `slide-${index}`,
+  size: String(value.length), mimeType: fixtures.length ? 'image/jpeg' : 'image/png',
+}));
+const priorFetch = globalThis.fetch;
+process.env.STUDIO_LIVE_PUBLISHING = 'false';
+process.env.STUDIO_OPENAI_API_KEY = 'mock-caption-key';
+globalThis.fetch = async (resource, options) => {
+  const url = new URL(resource);
+  if (url.origin === 'https://oauth2.googleapis.com') return Response.json({ access_token: 'mock-drive-token' });
+  if (url.origin === 'https://www.googleapis.com') {
+    if (url.searchParams.has('alt')) {
+      const index = files.findIndex(file => url.pathname.endsWith(file.id));
+      assert.ok(index >= 0, 'Drive image must belong to the selected folder');
+      return new Response(bytes[index]);
+    }
+    if (url.searchParams.get('fields')?.startsWith('id,driveId')) {
+      return Response.json({ id: url.pathname.split('/').at(-1), driveId: 'mock-shared-drive', capabilities: { canListChildren: true } });
+    }
+    assert.equal(url.searchParams.get('corpora'), 'drive');
+    assert.equal(url.searchParams.get('driveId'), 'mock-shared-drive');
+    return Response.json({ files: url.searchParams.get('q')?.includes("'test-carousel-folder'")
+      ? files : [{ id: 'test-carousel-folder', name: folderName, mimeType: 'application/vnd.google-apps.folder' }] });
+  }
+  if (url.origin === 'https://api.openai.com') {
+    const input = JSON.parse(options.body);
+    assert.equal(input.messages[1].content.filter(item => item.type === 'image_url').length, 2);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      caption: 'One caption for the sunfish carousel.', hashtags: ['#Forevergreen'], cover: 1,
+    }) } }] });
+  }
+  assert.match(url.hostname, /^(127\.0\.0\.1|localhost)$/, 'Carousel test never calls a live publishing service');
+  return priorFetch(resource, options);
+};
+let carousel;
+try {
+  assert.deepEqual(await call('drive-folders'), [{ name: folderName, number: folderNumber }]);
+  carousel = await call('import-folder', { payload: { number: folderNumber } }, 201);
+  assert.deepEqual(await call('import-folder', { payload: { number: folderNumber } }), carousel);
+  const readDay = () => call('daily', { params: { start: String(folderNumber) } });
+  let day = await readDay();
+  assert.equal(day.today.filter(post => post.folderNumber === folderNumber).length, 1);
+  let draft = day.today.find(post => post.id === carousel.id);
+  assert.deepEqual(draft.slideOrder, [1, 0]);
+  assert.deepEqual(draft.xOrder, [1, 0]);
+  const fields = { caption: draft.caption, hashtags: draft.hashtags, platforms: ['instagram'] };
+  await mutate(draft.id, draft.version, 'approve', fields, 400);
+  await mutate(draft.id, draft.version, 'slides', { order: [1, 0], x: [0, 1] });
+  day = await readDay();
+  draft = day.today.find(post => post.id === carousel.id);
+  assert.deepEqual(draft.slideOrder, [1, 0]);
+  assert.deepEqual(draft.xOrder, [0, 1]);
+  const editedIndex = fixtures.length ? 0 : 1;
+  await mutate(draft.id, draft.version, 'crop-slide', { slide: editedIndex, image });
+  draft = (await readDay()).today.find(post => post.id === carousel.id);
+  const storedCarousel = await db.collection('studioPosts').doc(draft.id).get();
+  assert.deepEqual(draft.editedSlides, [editedIndex]);
+  assert.equal(storedCarousel.get('allSlides')[editedIndex].type, 'image/png');
+  assert.equal(storedCarousel.get('slides')[0].path, storedCarousel.get('allSlides')[1].path);
+  await mutate(draft.id, draft.version, 'restore-slide', { slide: editedIndex });
+  draft = (await readDay()).today.find(post => post.id === carousel.id);
+  assert.deepEqual(draft.editedSlides, []);
+  assert.deepEqual(draft.xOrder, [0, 1]);
+  await mutate(draft.id, draft.version, 'approve', { ...fields, warningsChecked: true });
+  day = await readDay();
+  draft = day.today.find(post => post.id === carousel.id);
+  await call('publish-day', { payload: { posts: [{ id: draft.id, version: draft.version }] } }, 403);
+  await mutate(draft.id, draft.version, 'skip', {});
+  assert.ok(!(await readDay()).today.some(post => post.id === carousel.id));
+  assert.equal((await call('import-folder', { payload: { number: folderNumber } })).used, true);
+  console.log('Studio folder 1176 integration passed with publishing disabled.');
+} finally {
+  globalThis.fetch = priorFetch;
+  if (carousel) {
+    await db.collection('studioPosts').doc(carousel.id).delete();
+    const mappings = await db.collection('studioDriveFiles').where('postId', '==', carousel.id).get();
+    await Promise.all(mappings.docs.map(doc => doc.ref.delete()));
+  }
+}
