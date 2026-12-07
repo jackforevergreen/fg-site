@@ -224,6 +224,8 @@ const mutation = z.discriminatedUnion('operation', [
   checkedPost.extend({ operation: z.literal('slides'), order: slideIndexes, x: slideIndexes.max(4) }),
   checkedPost.extend({ operation: z.literal('replace'), image: photo }),
   checkedPost.extend({ operation: z.literal('crop'), image: photo }),
+  checkedPost.extend({ operation: z.literal('crop-slide'), slide: z.number().int().nonnegative(), image: photo }),
+  checkedPost.extend({ operation: z.literal('restore-slide'), slide: z.number().int().nonnegative() }),
   checkedPost.extend({ operation: z.literal('restore-original') }),
   checkedPost.extend({ operation: z.literal('skip') }),
   checkedPost.extend({ operation: z.literal('restore') }),
@@ -278,6 +280,24 @@ async function mutatePost(db, bucket, request, uid) {
         ensure(!post.folderNumber, 409, 'Use the folder photo selection.');
         update = changed(post, { image, cropOriginal: null, warnings: { ...post.warnings, attribution: [...post.warnings.attribution.slice(0, 19), 'Confirm usage rights and credit for the replacement image.'] } });
         break;
+      case 'crop-slide':
+      case 'restore-slide': {
+        const allSlides = [...(post.allSlides ?? [])];
+        ensure(allSlides[input.slide] && post.state !== 'skipped' && !post.pending, 409, 'This slide is not editable.');
+        const originals = allSlides.map((_, index) => post.slideOriginals?.[index] ?? null);
+        if (input.operation === 'restore-slide') {
+          ensure(originals[input.slide], 409, 'This slide has no original to restore.');
+          allSlides[input.slide] = originals[input.slide];
+          originals[input.slide] = null;
+        } else {
+          if (image.path === allSlides[input.slide].path) { update = {}; break; }
+          originals[input.slide] ??= allSlides[input.slide];
+          allSlides[input.slide] = image;
+        }
+        const slides = post.slideOrder.map(index => allSlides[index]);
+        update = changed(post, { allSlides, slides, image: slides[0], slideOriginals: originals });
+        break;
+      }
       case 'crop':
       case 'restore-original':
         ensure(!post.folderNumber && !post.pending && post.state !== 'skipped', 409, 'Resolve the post state before cropping.');
@@ -688,6 +708,7 @@ function readPost(doc) {
   return {
     id: doc.id, order: post.order, folderNumber: post.folderNumber, folderName: post.folderName, dispatchDay: post.dispatchDay,
     caption: post.caption, hashtags: post.hashtags, hasCrop: Boolean(post.cropOriginal),
+    editedSlides: (post.slideOriginals ?? []).flatMap((image, index) => image ? [index] : []),
     slideCount: (post.allSlides ?? slidesFor(post)).length, slideOrder: post.slideOrder ?? [0],
     xOrder: post.xOrder?.map(index => post.slideOrder[index]) ?? (post.slideOrder ?? [0]).slice(0, 4),
     warnings: post.warnings, platforms: post.platforms, livePublishing: livePublishing(), youtubeBrowser: youtubeReady(),
@@ -730,7 +751,9 @@ async function dailyStudio(db, params, preview) {
   }
   const configured = await connectedPlatforms();
   const posts = folders.docs.map(readPost);
-  return json({ ...folderQueue(posts, day, start), numbers: posts.map(post => post.folderNumber), counts,
+  return json({ ...folderQueue(posts, day, start), day,
+    drafts: posts.filter(post => post.state !== 'skipped' && (!post.dispatchDay || post.dispatchDay === day)),
+    numbers: posts.map(post => post.folderNumber), counts,
     configured, preview, youtubeCarousels: youtubeCarousels(), limits: mediaLimits, live: !preview && livePublishing() });
 }
 

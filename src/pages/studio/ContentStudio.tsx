@@ -541,18 +541,11 @@ function Workspace({ user }: { user: User }) {
     setSelected("");
   }
 
-  return <div className="min-h-screen bg-[#f3f6f0] text-[#172f23]">
-    <header className="border-b border-[#dce5dc] bg-white">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-4 sm:px-8">
-        <Brand />
-        <button className={secondary} disabled={busy} onClick={() => void run(() => signOut(auth), "Signed out.")}><LogOut size={16} aria-hidden /> Sign out</button>
-      </div>
-    </header>
+  return <div className="text-[#172f23]">
     <div className="mx-auto max-w-7xl px-4 pb-12 pt-5 sm:px-8 sm:pt-8">
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Content Studio</h1>
-          <p className="mt-1.5 text-sm text-[#597062]">Review photos, refine copy and prepare posts for publishing.</p>
+          <h2 className="text-xl font-bold">Past batches</h2>
         </div>
         <button className={secondary} disabled={busy || loading} onClick={() => void run(async () => {
           await loadBatches();
@@ -610,6 +603,7 @@ function Workspace({ user }: { user: User }) {
 }
 
 export default function ContentStudio() {
+  const [history, setHistory] = useState(() => new URLSearchParams(window.location.search).has("history"));
   const [session, setSession] = useState<{ user: User | null; admin: boolean } | null>(null);
   useEffect(() => {
     let generation = 0;
@@ -621,7 +615,6 @@ export default function ContentStudio() {
     return () => { generation += 1; unsubscribe(); };
   }, []);
   if (!session?.admin || !session.user) return <SignIn checking={!session} user={session?.user ?? null} />;
-  if (new URLSearchParams(window.location.search).has("history")) return <Workspace key={session.user.uid} user={session.user} />;
   return <div className="min-h-screen bg-[#f2f5ee] text-[#172f23]">
     <header className="flex items-center justify-between border-b border-[#dce5dc] bg-white px-5 py-3">
       <Brand />
@@ -630,9 +623,14 @@ export default function ContentStudio() {
     <main className="mx-auto max-w-screen-2xl px-4 py-6 sm:px-8">
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
         <h1 className="text-3xl font-bold">Content Studio</h1>
-        <a href="?history" className="text-sm font-semibold text-[#175c3d] underline">Posting history & legacy drafts</a>
+
       </div>
       <DailyStudio key={session.user.uid} user={session.user} />
+      <details open={history} onToggle={event => setHistory(event.currentTarget.open)}
+        className="mt-6 rounded-2xl border border-[#dce5dc] bg-white p-4">
+        <summary className="cursor-pointer font-semibold">Posting history and past drafts</summary>
+        {history && <Workspace key={session.user.uid} user={session.user} />}
+      </details>
     </main>
   </div>;
 }

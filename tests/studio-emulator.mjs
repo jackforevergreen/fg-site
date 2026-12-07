@@ -345,6 +345,17 @@ try {
   draft = day.today.find(post => post.id === carousel.id);
   assert.deepEqual(draft.slideOrder, [1, 0]);
   assert.deepEqual(draft.xOrder, [0, 1]);
+  const editedIndex = fixtures.length ? 0 : 1;
+  await mutate(draft.id, draft.version, 'crop-slide', { slide: editedIndex, image });
+  draft = (await readDay()).today.find(post => post.id === carousel.id);
+  const storedCarousel = await db.collection('studioPosts').doc(draft.id).get();
+  assert.deepEqual(draft.editedSlides, [editedIndex]);
+  assert.equal(storedCarousel.get('allSlides')[editedIndex].type, 'image/png');
+  assert.equal(storedCarousel.get('slides')[0].path, storedCarousel.get('allSlides')[1].path);
+  await mutate(draft.id, draft.version, 'restore-slide', { slide: editedIndex });
+  draft = (await readDay()).today.find(post => post.id === carousel.id);
+  assert.deepEqual(draft.editedSlides, []);
+  assert.deepEqual(draft.xOrder, [0, 1]);
   await mutate(draft.id, draft.version, 'approve', { ...fields, warningsChecked: true });
   day = await readDay();
   draft = day.today.find(post => post.id === carousel.id);

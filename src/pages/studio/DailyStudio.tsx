@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
-import { getStudio, studioRequest, type Post } from "./api";
+import { CropPhoto } from "./CropPhoto";
+import { encodePhoto, getStudio, studioRequest, type Post } from "./api";
 
 type FolderPost = Post & {
   folderNumber: number; folderName: string; dispatchDay?: string;
-  slideCount: number; slideOrder: number[]; xOrder: number[];
+  editedSlides: number[]; slideCount: number; slideOrder: number[]; xOrder: number[];
 };
 type DriveFolder = { number: number; name: string };
 type Day = {
-  today: FolderPost[]; upcoming: FolderPost[]; numbers: number[]; configured: string[];
+  day: string; drafts: FolderPost[]; today: FolderPost[]; upcoming: FolderPost[]; numbers: number[]; configured: string[];
   limits: Record<string, number>; live: boolean; preview: boolean; youtubeCarousels: boolean;
   counts: { published: number; youtubePublished: number; claimed: number; queued: number };
 };
@@ -24,7 +25,7 @@ const ordered = (items: number[], from: number, to: number) => {
   return next;
 };
 
-function Slide({ user, post, index }: { user: User; post: FolderPost; index: number }) {
+function Slide({ user, post, index, large = false }: { user: User; post: FolderPost; index: number; large?: boolean }) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -37,12 +38,13 @@ function Slide({ user, post, index }: { user: User; post: FolderPost; index: num
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [user, post.id, post.version, index]);
   return url ? <img src={url} alt={`Folder ${post.folderNumber}, photo ${index + 1}`} draggable={false}
-    className="h-28 w-full rounded-lg bg-[#e8eee5] object-contain sm:h-36" />
+    className={large ? "max-h-[65vh] min-h-48 w-full rounded-xl bg-[#e8eee5] object-contain"
+      : "h-20 w-full rounded-lg bg-[#e8eee5] object-contain sm:h-28"} />
     : <p className="grid h-28 place-items-center rounded-lg bg-[#e8eee5] text-sm">{error ? "Photo unavailable" : "Loading…"}</p>;
 }
 
-function FolderCard({ user, post, day, reload, report }: {
-  user: User; post: FolderPost; day: Day; reload: () => Promise<void>; report: (value: string) => void;
+function FolderCard({ user, post, day, visible, reload, report }: {
+  user: User; post: FolderPost; day: Day; visible: boolean; reload: () => Promise<void>; report: (value: string) => void;
 }) {
   const [caption, setCaption] = useState(post.caption);
   const [tags, setTags] = useState(post.hashtags.join(" "));
@@ -53,6 +55,8 @@ function FolderCard({ user, post, day, reload, report }: {
   const [saveFailed, setSaveFailed] = useState(false);
   const [slideOrder, setSlideOrder] = useState(post.slideOrder);
   const [x, setX] = useState(post.xOrder);
+  const [shown, setShown] = useState(post.slideOrder[0]);
+  const [editing, setEditing] = useState(false);
   const dragging = useRef<number>();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const locked = Boolean(post.dispatchDay);
@@ -71,10 +75,10 @@ function FolderCard({ user, post, day, reload, report }: {
 
   useEffect(() => {
     const element = textarea.current;
-    if (!element) return;
+    if (!element || !visible) return;
     element.style.height = "0px";
     element.style.height = `${element.scrollHeight + 2}px`;
-  }, [caption]);
+  }, [caption, visible]);
 
   useEffect(() => {
     if (locked || busy || saveFailed || !dirty || slideDirty || !caption.trim() || !selected.length) return;
@@ -112,12 +116,37 @@ function FolderCard({ user, post, day, reload, report }: {
     setX(x.join() === slideOrder.slice(0, 4).join() || !kept.length ? next.slice(0, 4) : kept);
   }
 
-  return <article className={`${panel} min-w-0 space-y-3`}>
+  const position = slideOrder.indexOf(shown);
+  return <article className="min-w-0 space-y-3">
     <div className="flex items-baseline justify-between gap-2">
       <h3 className="font-bold">Folder {post.folderNumber}</h3>
       <span className="text-sm text-[#597062]">{locked ? "Sent" : post.state === "approved" ? "Approved" : "In review"}</span>
     </div>
-    <ul className="grid grid-cols-2 gap-2">
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+    <div className="min-w-0 space-y-3">
+      <div className={panel}>
+        <Slide key={`${shown}:${post.version}`} user={user} post={post} index={shown} large />
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {slideOrder.length > 1 && <button className={button} aria-label="Previous photo" disabled={position <= 0}
+              onClick={() => setShown(slideOrder[position - 1])}>‹</button>}
+            <span className="text-sm">{position < 0 ? "Left out" : position === 0 ? "Cover" : `Photo ${position + 1}`}{position >= 0 && ` · ${slideOrder.length} total`}</span>
+            {slideOrder.length > 1 && <button className={button} aria-label="Next photo" disabled={position === slideOrder.length - 1}
+              onClick={() => setShown(slideOrder[position + 1])}>›</button>}
+          </div>
+          {!locked && <button className={button} disabled={busy || Boolean(post.pending)} onClick={() => setEditing(true)}>Edit photo</button>}
+        </div>
+      </div>
+      {editing && <CropPhoto user={user} slide={shown} post={{ ...post, hasCrop: post.editedSlides?.includes(shown) ?? false }}
+        close={() => setEditing(false)}
+        save={async file => {
+          await mutate("crop-slide", { slide: shown, image: await encodePhoto(file) });
+          setEditing(false);
+        }}
+        restore={async () => { await mutate("restore-slide", { slide: shown }); setEditing(false); }} />}
+    {post.slideCount > 1 && <div className={panel}>
+    <h4 className="mb-2 font-semibold">Carousel photos</h4>
+    <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
       {[...slideOrder, ...Array.from({ length: post.slideCount }, (_, index) => index).filter(index => !slideOrder.includes(index))].map(index => {
         const position = slideOrder.indexOf(index);
         return <li key={index} draggable={!locked && !busy && position >= 0 && post.slideCount > 1}
@@ -129,7 +158,11 @@ function FolderCard({ user, post, day, reload, report }: {
             if (!locked && !busy && dragging.current !== undefined && position >= 0) arrange(ordered(slideOrder, dragging.current, position));
             dragging.current = undefined;
           }}>
-          <Slide key={`${index}:${post.version}`} user={user} post={post} index={index} />
+          <button type="button" className="block w-full rounded-lg focus-visible:outline focus-visible:outline-[#175c3d]"
+            aria-label={position === 0 ? "View cover" : `View photo ${index + 1}`} aria-pressed={shown === index}
+            onClick={() => setShown(index)}>
+            <Slide key={`${index}:${post.version}`} user={user} post={post} index={index} />
+          </button>
           <p className="mt-1 text-xs">{position === 0 ? "Cover" : position < 0 ? "Left out" : `Slide ${position + 1}`}</p>
           {!locked && post.slideCount > 1 && <div className="flex flex-wrap gap-1">
             {position > 0 && <button className={button} disabled={busy} onClick={() => arrange(ordered(slideOrder, position, position - 1))}
@@ -142,7 +175,8 @@ function FolderCard({ user, post, day, reload, report }: {
         </li>;
       })}
     </ul>
-    {!locked && selected.includes("x") && post.slideCount > 1 && <details>
+    </div>}
+    {!locked && post.slideCount > 1 && <details className={panel}>
       <summary className="cursor-pointer text-sm font-semibold">X photos · {x.length} of 4 selected</summary>
       {slideOrder.map((index, position) => <div key={index} className="flex items-center gap-2">
         <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -155,6 +189,8 @@ function FolderCard({ user, post, day, reload, report }: {
       </div>)}
     </details>}
     {slideDirty && <button className={button} disabled={busy} onClick={() => void act("slides", { order: slideOrder, x })}>Save photo selection</button>}
+    </div>
+    <div className={`${panel} min-w-0 space-y-4`}>
     <label className="block text-sm font-semibold">Caption
       <textarea ref={textarea} className="mt-1 block w-full resize-none overflow-hidden rounded-lg border border-[#dce5dc] p-2 font-normal"
         value={caption} readOnly={locked || busy} maxLength={5000} onChange={event => { setSaveFailed(false); setCaption(event.target.value); }} />
@@ -204,21 +240,27 @@ function FolderCard({ user, post, day, reload, report }: {
       <button className={button} disabled={busy} onClick={() => void act("skip")}>Skip</button>
       <span role="status" className="text-xs text-[#597062]">{busy ? "Saving…" : saveFailed ? "Could not autosave" : dirty ? "Unsaved edits" : ""}</span>
     </div>}
+    </div>
+    </div>
   </article>;
 }
 
 export function DailyStudio({ user }: { user: User }) {
-  const [start, setStart] = useState(() => Number(localStorage.getItem("fg-studio-start")) || 1178);
+  const start = Number(localStorage.getItem("fg-studio-start")) || 1178;
   const [day, setDay] = useState<Day>();
   const [folders, setFolders] = useState<DriveFolder[]>([]);
-  const [selected, setSelected] = useState<number>();
+  const [activeSlot, setActiveSlot] = useState(0);
+  const selectionKey = `fg-studio-lineup-${user.uid}`;
+  const [selection, setSelection] = useState<{ day: string; slots: (number | null)[] }>(() => {
+    try { return JSON.parse(localStorage.getItem(selectionKey) ?? "null") ?? undefined; }
+    catch { return undefined; }
+  });
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [importing, setImporting] = useState(false);
   const [posting, setPosting] = useState(false);
   const [driveError, setDriveError] = useState("");
   const [auto, setAuto] = useState(true);
-  const [previewFolder, setPreviewFolder] = useState<number>();
   const reload = useCallback(async () => {
     setDay(await getStudio<Day>(user, "daily", { start: String(start) }));
   }, [user, start]);
@@ -235,39 +277,62 @@ export function DailyStudio({ user }: { user: User }) {
     return () => clearInterval(timer);
   }, [reload]);
 
+  const available = [...new Map(folders.map(folder => [folder.number, folder])).values()];
+  const drafts = day?.drafts ?? [];
+  const defaultSlots = Array.from({ length: 3 }, (_, index) => day?.today[index]?.folderNumber ?? null);
+  if (day?.preview && !defaultSlots.some(Boolean) && drafts.some(post => post.folderNumber === 1176)) defaultSlots[0] = 1176;
+  const savedSlots = selection?.day === day?.day ? selection?.slots : undefined;
+  const slots = [...(savedSlots ?? defaultSlots)];
+  const sent = (day?.today ?? []).filter(post => post.dispatchDay).map(post => post.folderNumber);
+  for (const number of sent) {
+    if (slots.includes(number)) continue;
+    const index = slots.findIndex(item => item === null || !sent.includes(item));
+    if (index >= 0) slots[index] = number;
+  }
+  const replacements = [...defaultSlots, ...(day?.upcoming ?? []).map(post => post.folderNumber)];
+  for (const [index, number] of slots.entries()) {
+    if (number && day?.numbers.includes(number) && !drafts.some(post => post.folderNumber === number)) {
+      slots[index] = replacements.find(item => item !== null && !slots.includes(item)) ?? null;
+    }
+  }
+  const active = drafts.find(post => post.folderNumber === slots[activeSlot]);
+  const requested = slots.find(number => number && !day?.numbers.includes(number) && available.some(folder => folder.number === number));
+
   useEffect(() => {
-    if (!auto || !day || !folders.length || importing || day.today.length + day.upcoming.length >= 9) return;
-    const known = new Set(day.numbers);
-    const candidates = folders.filter(folder => folder.number >= start && !known.has(folder.number));
-    const candidate = day.preview ? candidates.find(folder => folder.number === previewFolder) : candidates[0];
-    if (!candidate) return;
+    if (!auto || !day || !folders.length || importing) return;
+    const candidates = folders.filter(folder => folder.number >= start && !day.numbers.includes(folder.number));
+    const number = requested || (!day.preview && day.today.length + day.upcoming.length < 9 ? candidates[0]?.number : undefined);
+    if (!number) return;
     setImporting(true);
-    void studioRequest(user, "import-folder", {}, { number: candidate.number }).then(response => response.json())
+    void studioRequest(user, "import-folder", {}, { number }).then(response => response.json())
       .then(async result => {
         if (result.used) {
-          setFolders(current => current.filter(folder => folder.number !== candidate.number));
-          if (day.preview) setMessage(`Folder ${candidate.number} has already been used or skipped.`);
+          setFolders(current => current.filter(folder => folder.number !== number));
+          setMessage(`Folder ${number} has already been used or skipped.`);
         }
         await reload();
       }).catch(error => { setAuto(false); setMessage(failure(error)); }).finally(() => setImporting(false));
-  }, [auto, day, folders, importing, previewFolder, reload, start]);
+  }, [auto, day, folders, importing, reload, requested, start]);
 
-  const visible = day?.preview ? day.today.filter(post => post.folderNumber === previewFolder) : day?.today ?? [];
-  const available = [...new Map(folders.map(folder => [folder.number, folder])).values()];
-  const suggested = day?.preview
-    ? available.filter(folder => folder.number === 1176)
-    : available.filter(folder => folder.number >= start && !day?.numbers.includes(folder.number)).slice(0, 3);
-
-  function chooseFolder(next: number) {
-    setSelected(next);
+  function chooseFolder(next: number | null) {
+    if (!day) return;
+    const previousSlot = slots.findIndex(number => number === next);
+    const nextSlots = [...slots];
+    if (next !== null && previousSlot >= 0 && previousSlot !== activeSlot) {
+      nextSlots[previousSlot] = nextSlots[activeSlot];
+    }
+    nextSlots[activeSlot] = next;
+    const lineup = { day: day.day, slots: nextSlots };
+    setSelection(lineup);
+    localStorage.setItem(selectionKey, JSON.stringify(lineup));
     setMessage("");
     setAuto(true);
-    setPreviewFolder(next);
-    if (!day?.preview) localStorage.setItem("fg-studio-start", String(next));
-    if (next !== start) { setDay(undefined); setStart(next); }
   }
 
-  const approved = day?.today.filter(post => post.state === "approved" && !post.dispatchDay) ?? [];
+  const approved = slots.flatMap(number => {
+    const post = drafts.find(item => item.folderNumber === number);
+    return post?.state === "approved" && !post.dispatchDay ? [post] : [];
+  });
 
   async function send() {
     if (!window.confirm(`Send ${approved.length} approved posts to their selected platforms?`)) return;
@@ -287,20 +352,16 @@ export function DailyStudio({ user }: { user: User }) {
     </p>}
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="w-full space-y-2 sm:max-w-xl">
-        <label className="block text-sm font-semibold">Choose a post
-          <select value={selected ?? ""} disabled={!day || importing || !available.length}
+        <label className="block text-sm font-semibold">Choose a post for today
+          <select value={slots[activeSlot] ?? ""} disabled={!day || importing || !available.length || !!active?.dispatchDay}
             onChange={event => { if (event.target.value) chooseFolder(Number(event.target.value)); }}
             className="mt-1 block min-h-11 w-full rounded-xl border border-[#dce5dc] bg-white px-3">
             <option value="">{catalogLoading ? "Loading Drive posts…" : available.length ? "Select a numbered Drive folder" : "No Drive folders available"}</option>
-            {available.map(folder => <option key={folder.number} value={folder.number}>{folder.name}</option>)}
+            {available.filter(folder => !day?.numbers.includes(folder.number) ||
+              drafts.some(post => post.folderNumber === folder.number && (!post.dispatchDay || post.id === active?.id)))
+              .map(folder => <option key={folder.number} value={folder.number}>{folder.name}</option>)}
           </select>
         </label>
-        {!!suggested.length && <div className="flex flex-wrap gap-2" aria-label={day?.preview ? "Test post" : "Next folders"}>
-          {suggested.map(folder => <button key={folder.number} type="button" className={button}
-            disabled={importing} aria-pressed={selected === folder.number} onClick={() => chooseFolder(folder.number)}>
-            {day?.preview ? `Try ${folder.number} · Sunfish carousel` : `Folder ${folder.number}`}
-          </button>)}
-        </div>}
       </div>
       {day?.live && <button className={primary} disabled={posting || !approved.length} onClick={() => void send()}>Post approved{approved.length ? ` (${approved.length})` : ""}</button>}
     </div>
@@ -308,24 +369,38 @@ export function DailyStudio({ user }: { user: User }) {
     {driveError && <p role="alert" className="text-sm text-[#8c3829]">{driveError} <button className={button} onClick={catalog}>Retry Drive</button></p>}
     {message && <p role="status" className="break-words text-sm">{message}</p>}
     {importing && <p role="status" className="text-sm">Preparing the next folder…</p>}
-    <section>
-      <h2 className="mb-2 text-lg font-bold">{day?.preview ? "Post review" : "Today’s posts"}</h2>
-      <div className="grid gap-3 lg:grid-cols-3">
-        {day && visible.map(post => <FolderCard key={post.id} user={user} post={post} day={day} reload={reload} report={setMessage} />)}
+    <section aria-label="Today’s three posts">
+      <h2 className="mb-2 text-lg font-bold">Today’s three posts</h2>
+      <div className="grid grid-cols-3 gap-2">
+        {slots.map((number, index) => {
+          const post = drafts.find(item => item.folderNumber === number);
+          return <button key={index} type="button" aria-pressed={index === activeSlot}
+            onClick={() => setActiveSlot(index)}
+            className={`min-h-16 rounded-xl border px-2 py-2 text-left text-sm ${index === activeSlot ? "border-[#175c3d] bg-[#e4f1e5]" : "border-[#dce5dc] bg-white"}`}>
+            <strong className="block">{number ? `Folder ${number}` : `Post ${index + 1}`}</strong>
+            <span className="text-xs text-[#597062]">{post?.dispatchDay ? "Sent" : post?.state === "approved" ? "Approved"
+              : post ? "In review" : number ? "Preparing" : "Choose a folder"}</span>
+          </button>;
+        })}
       </div>
-      {!visible.length && !importing && <p className="text-sm text-[#597062]">{!day ? "Loading Studio…" : day.preview && !selected ? "Choose a post above to see its photos and caption here." : "This folder has no draft ready for review."}</p>}
+      {slots[activeSlot] && !active?.dispatchDay && <button className={`${button} mt-2`}
+        disabled={importing} onClick={() => chooseFolder(null)}>Remove from today</button>}
     </section>
+    {day && drafts.filter(post => slots.includes(post.folderNumber)).map(post => <div key={post.id} hidden={active?.id !== post.id}>
+      <FolderCard user={user} post={post} day={day} visible={active?.id === post.id} reload={reload} report={setMessage} />
+    </div>)}
+    {!active && !importing && <p className="text-sm text-[#597062]">{day ? "Choose a folder for the selected slot to review it here." : "Loading Studio…"}</p>}
     {day && !day.preview && <section>
       <h2 className="mb-2 text-lg font-bold">Next two days</h2>
       <div className="grid gap-3 sm:grid-cols-2">
-        {[0, 1].map(offset => <details className={panel} key={offset}>
-          <summary className="cursor-pointer font-semibold">{offset === 0 ? "Tomorrow" : "Day after tomorrow"}
-            {day.upcoming.slice(offset * 3, offset * 3 + 3).map(post => ` · ${post.folderNumber}`)}</summary>
-          <div className="mt-3 space-y-3">
-            {day.upcoming.slice(offset * 3, offset * 3 + 3).map(post =>
-              <FolderCard key={post.id} user={user} post={post} day={day} reload={reload} report={setMessage} />)}
+        {[0, 1].map(offset => <div className={panel} key={offset}>
+          <h3 className="font-semibold">{offset === 0 ? "Tomorrow" : "Day after tomorrow"}</h3>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {day.upcoming.filter(post => !slots.includes(post.folderNumber)).slice(offset * 3, offset * 3 + 3).map(post =>
+              <button key={post.id} className={button} disabled={!!active?.dispatchDay}
+                onClick={() => chooseFolder(post.folderNumber)}>Use {post.folderNumber} today</button>)}
           </div>
-        </details>)}
+        </div>)}
       </div>
     </section>}
   </div>;
