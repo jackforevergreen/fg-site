@@ -767,7 +767,11 @@ async function publishDay(db, bucket, request, uid) {
 
 const adminActions = {
   'GET daily': ({ db, params, preview }) => dailyStudio(db, params, preview),
-  'GET drive-folders': async () => json((await folderCatalog(await driveClient())).map(({ number, name }) => ({ number, name }))),
+  'GET drive-folders': async () => {
+    const folders = await folderCatalog(await driveClient());
+    ensure(folders.length, 502, 'Drive returned no numbered folders. Verify Studio’s Drive account can see Downloaded Photos in the shared drive.');
+    return json(folders.map(({ number, name }) => ({ number, name })));
+  },
   'POST import-folder': ({ db, bucket, request, uid }) => importFolder(db, bucket, request, uid),
   'POST publish-day': ({ db, bucket, request, uid }) => publishDay(db, bucket, request, uid),
   'GET batches': async ({ db, params }) => {

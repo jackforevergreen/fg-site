@@ -309,6 +309,11 @@ globalThis.fetch = async (resource, options) => {
       assert.ok(index >= 0, 'Drive image must belong to the selected folder');
       return new Response(bytes[index]);
     }
+    if (url.searchParams.get('fields')?.startsWith('id,driveId')) {
+      return Response.json({ id: url.pathname.split('/').at(-1), driveId: 'mock-shared-drive', capabilities: { canListChildren: true } });
+    }
+    assert.equal(url.searchParams.get('corpora'), 'drive');
+    assert.equal(url.searchParams.get('driveId'), 'mock-shared-drive');
     return Response.json({ files: url.searchParams.get('q')?.includes("'test-carousel-folder'")
       ? files : [{ id: 'test-carousel-folder', name: folderName, mimeType: 'application/vnd.google-apps.folder' }] });
   }

@@ -51,16 +51,24 @@ export async function driveClient() {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(8000), redirect: 'error',
     });
-    ensure(response.ok, 502, 'Studio could not read the Drive folder or photo. Check Drive sharing.');
+    ensure(response.status !== 404 && response.status !== 403, 502,
+      `Studio’s Drive account (${email}) could not access Downloaded Photos. Check its Viewer access and that the Drive API is enabled.`);
+    ensure(response.ok, 502, 'Studio could not read Google Drive. Try again.');
     return response;
   }
   return {
     async children(parent) {
+      const metadata = await (await request(`files/${encodeURIComponent(parent)}`, {
+        fields: 'id,driveId,capabilities(canListChildren)', supportsAllDrives: true,
+      })).json();
+      ensure(metadata.id === parent && metadata.capabilities?.canListChildren !== false, 502,
+        `Studio’s Drive account (${email}) cannot list that folder. Check its Viewer access.`);
       const files = [];
       let pageToken;
       do {
         const response = await request('files', {
           q: `'${parent}' in parents and trashed = false`, supportsAllDrives: true, includeItemsFromAllDrives: true,
+          ...(metadata.driveId && { corpora: 'drive', driveId: metadata.driveId }),
           fields: 'nextPageToken,incompleteSearch,files(id,name,mimeType,size)', pageSize: 1000,
           ...(pageToken && { pageToken }),
         });
