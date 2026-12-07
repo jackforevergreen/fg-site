@@ -3,6 +3,16 @@
   "description": "We believe in creating a community where sustainability is accessible for everyone. We are building the future of our planet, one tree at a time.",
   "posts": [
     {
+      "id": "whynewyorkcantshutdowncanalstreet",
+      "title": "Why New York Can't Shut Down Canal Street",
+      "description": "Canal Street was once a canal. Follow how it became one of America's most notorious counterfeit markets, and why New York can't shut it down.",
+      "link": "https://www.forevergreen.earth/post/why-new-york-cant-shut-down-canal-street",
+      "slug": "why-new-york-cant-shut-down-canal-street",
+      "pubDate": "2026-12-06T12:00:00.000Z",
+      "imageUrl": "/post/why-new-york-cant-shut-down-canal-street/thumbnail.jpg",
+      "author": "Forevergreen"
+    },
+    {
       "id": "theextraordinarystoryofwojtekthebearthatfoughtinwwii",
       "title": "The Extraordinary Story of Wojtek | The Bear that Fought in WWII",
       "description": "Wojtek was a brown bear enlisted in the Polish Army during WWII. His story raises a bigger question: why have humans never domesticated bears?",
