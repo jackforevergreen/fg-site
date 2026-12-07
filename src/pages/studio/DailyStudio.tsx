@@ -211,7 +211,8 @@ export function DailyStudio({ user }: { user: User }) {
   const [start, setStart] = useState(() => Number(localStorage.getItem("fg-studio-start")) || 1178);
   const [day, setDay] = useState<Day>();
   const [folders, setFolders] = useState<DriveFolder[]>([]);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState<number>();
+  const [catalogLoading, setCatalogLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [importing, setImporting] = useState(false);
   const [posting, setPosting] = useState(false);
@@ -223,7 +224,9 @@ export function DailyStudio({ user }: { user: User }) {
   }, [user, start]);
   const catalog = useCallback(() => {
     setDriveError("");
-    void getStudio<DriveFolder[]>(user, "drive-folders").then(setFolders).catch(error => setDriveError(failure(error)));
+    setCatalogLoading(true);
+    void getStudio<DriveFolder[]>(user, "drive-folders").then(setFolders)
+      .catch(error => setDriveError(failure(error))).finally(() => setCatalogLoading(false));
   }, [user]);
   useEffect(catalog, [catalog]);
   useEffect(() => {
@@ -241,10 +244,28 @@ export function DailyStudio({ user }: { user: User }) {
     setImporting(true);
     void studioRequest(user, "import-folder", {}, { number: candidate.number }).then(response => response.json())
       .then(async result => {
-        if (result.used) setFolders(current => current.filter(folder => folder.number !== candidate.number));
+        if (result.used) {
+          setFolders(current => current.filter(folder => folder.number !== candidate.number));
+          if (day.preview) setMessage(`Folder ${candidate.number} has already been used or skipped.`);
+        }
         await reload();
       }).catch(error => { setAuto(false); setMessage(failure(error)); }).finally(() => setImporting(false));
   }, [auto, day, folders, importing, previewFolder, reload, start]);
+
+  const visible = day?.preview ? day.today.filter(post => post.folderNumber === previewFolder) : day?.today ?? [];
+  const available = [...new Map(folders.map(folder => [folder.number, folder])).values()];
+  const suggested = day?.preview
+    ? available.filter(folder => folder.number === 1176)
+    : available.filter(folder => folder.number >= start && !day?.numbers.includes(folder.number)).slice(0, 3);
+
+  function chooseFolder(next: number) {
+    setSelected(next);
+    setMessage("");
+    setAuto(true);
+    setPreviewFolder(next);
+    if (!day?.preview) localStorage.setItem("fg-studio-start", String(next));
+    if (next !== start) { setDay(undefined); setStart(next); }
+  }
 
   const approved = day?.today.filter(post => post.state === "approved" && !post.dispatchDay) ?? [];
 
@@ -265,35 +286,36 @@ export function DailyStudio({ user }: { user: User }) {
       Today ET · {day.counts.published} posts published on any platform · YouTube {day.counts.youtubePublished} published, {day.counts.claimed} claimed, {day.counts.queued} queued
     </p>}
     <div className="flex flex-wrap items-end justify-between gap-3">
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="text-sm font-semibold">Start from folder
-          <input type="number" min={1} max={999999} list="studio-folder-numbers" value={selected}
-            placeholder={String(start)} onChange={event => setSelected(event.target.value)}
-            className="ml-2 min-h-11 w-28 rounded-xl border border-[#dce5dc] px-2" />
+      <div className="w-full space-y-2 sm:max-w-xl">
+        <label className="block text-sm font-semibold">Choose a post
+          <select value={selected ?? ""} disabled={!day || importing || !available.length}
+            onChange={event => { if (event.target.value) chooseFolder(Number(event.target.value)); }}
+            className="mt-1 block min-h-11 w-full rounded-xl border border-[#dce5dc] bg-white px-3">
+            <option value="">{catalogLoading ? "Loading Drive posts…" : available.length ? "Select a numbered Drive folder" : "No Drive folders available"}</option>
+            {available.map(folder => <option key={folder.number} value={folder.number}>{folder.name}</option>)}
+          </select>
         </label>
-        <datalist id="studio-folder-numbers">{folders.map(folder => <option key={folder.number + folder.name} value={folder.number}>{folder.name}</option>)}</datalist>
-        <button className={button} disabled={importing || !Number.isInteger(Number(selected)) || Number(selected) < 1 || Number(selected) > 999999}
-          onClick={() => {
-            const next = Number(selected);
-            localStorage.setItem("fg-studio-start", String(next));
-            setMessage(""); setAuto(true); setPreviewFolder(next);
-            if (next !== start) { setDay(undefined); setStart(next); }
-          }}>Use folder number</button>
+        {!!suggested.length && <div className="flex flex-wrap gap-2" aria-label={day?.preview ? "Test post" : "Next folders"}>
+          {suggested.map(folder => <button key={folder.number} type="button" className={button}
+            disabled={importing} aria-pressed={selected === folder.number} onClick={() => chooseFolder(folder.number)}>
+            {day?.preview ? `Try ${folder.number} · Sunfish carousel` : `Folder ${folder.number}`}
+          </button>)}
+        </div>}
       </div>
       {day?.live && <button className={primary} disabled={posting || !approved.length} onClick={() => void send()}>Post approved{approved.length ? ` (${approved.length})` : ""}</button>}
     </div>
-    {day?.preview && <p className="text-sm text-[#597062]">Preview publishing is disabled. Choose a folder number to import just that folder.</p>}
+    {day?.preview && <p className="text-sm text-[#597062]">Preview publishing is disabled.</p>}
     {driveError && <p role="alert" className="text-sm text-[#8c3829]">{driveError} <button className={button} onClick={catalog}>Retry Drive</button></p>}
     {message && <p role="status" className="break-words text-sm">{message}</p>}
     {importing && <p role="status" className="text-sm">Preparing the next folder…</p>}
     <section>
-      <h2 className="mb-2 text-lg font-bold">Today’s posts</h2>
+      <h2 className="mb-2 text-lg font-bold">{day?.preview ? "Post review" : "Today’s posts"}</h2>
       <div className="grid gap-3 lg:grid-cols-3">
-        {day?.today.map(post => <FolderCard key={post.id} user={user} post={post} day={day} reload={reload} report={setMessage} />)}
+        {day && visible.map(post => <FolderCard key={post.id} user={user} post={post} day={day} reload={reload} report={setMessage} />)}
       </div>
-      {!day?.today.length && !importing && <p className="text-sm text-[#597062]">{day ? "No ready folders at this number." : "Loading today’s posts…"}</p>}
+      {!visible.length && !importing && <p className="text-sm text-[#597062]">{!day ? "Loading Studio…" : day.preview && !selected ? "Choose a post above to see its photos and caption here." : "This folder has no draft ready for review."}</p>}
     </section>
-    {day && <section>
+    {day && !day.preview && <section>
       <h2 className="mb-2 text-lg font-bold">Next two days</h2>
       <div className="grid gap-3 sm:grid-cols-2">
         {[0, 1].map(offset => <details className={panel} key={offset}>
