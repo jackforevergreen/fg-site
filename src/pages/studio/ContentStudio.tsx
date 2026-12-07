@@ -9,6 +9,7 @@ import { auth, googleProvider } from "@/lib/firebase";
 import { encodePhoto, getStudio, studioRequest, type Batch, type Page, type Post } from "./api";
 
 import { YoutubeBrowserStatus } from "./YoutubeBrowserStatus";
+import { DailyStudio } from "./DailyStudio";
 import { PostingActivity } from "./PostingActivity";
 import { UpcomingPhotos } from "./UpcomingPhotos";
 import { CropPhoto } from "./CropPhoto";
@@ -620,5 +621,18 @@ export default function ContentStudio() {
     return () => { generation += 1; unsubscribe(); };
   }, []);
   if (!session?.admin || !session.user) return <SignIn checking={!session} user={session?.user ?? null} />;
-  return <Workspace key={session.user.uid} user={session.user} />;
+  if (new URLSearchParams(window.location.search).has("history")) return <Workspace key={session.user.uid} user={session.user} />;
+  return <div className="min-h-screen bg-[#f2f5ee] text-[#172f23]">
+    <header className="flex items-center justify-between border-b border-[#dce5dc] bg-white px-5 py-3">
+      <Brand />
+      <button className={secondary} onClick={() => void signOut(auth)}><LogOut size={16} aria-hidden /> Sign out</button>
+    </header>
+    <main className="mx-auto max-w-screen-2xl px-4 py-6 sm:px-8">
+      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+        <h1 className="text-3xl font-bold">Content Studio</h1>
+        <a href="?history" className="text-sm font-semibold text-[#175c3d] underline">Posting history & legacy drafts</a>
+      </div>
+      <DailyStudio key={session.user.uid} user={session.user} />
+    </main>
+  </div>;
 }

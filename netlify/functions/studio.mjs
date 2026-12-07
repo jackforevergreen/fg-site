@@ -8,7 +8,8 @@ import {
   approved, changed, copy, currentApproval, destination, destinations, editable, ensure, hash, id, imageBytes, imageInput,
   MAX_BATCH, photo, platform, StudioError, submission, submittedImage, version, warnings,
 } from '../studio/model.mjs';
-import { createPost, getPost, uploadMedia } from '../studio/postonce.mjs';
+import { driveClient, folderNumber, folderQueue, mediaLimits, orderSlides, publicationSlides, slidesFor } from '../studio/folders.mjs';
+import { createPost, getPost, listAccounts, uploadMedia } from '../studio/postonce.mjs';
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 const json = (data, status = 200) => Response.json(data, { status, headers });
@@ -22,6 +23,7 @@ const youtube = 'youtube-community';
 const youtubeReady = () => process.env.STUDIO_YOUTUBE_WORKER_TOKEN?.length >= 32 &&
   process.env.STUDIO_YOUTUBE_WORKER_TOKEN !== process.env.STUDIO_DOT_TOKEN &&
   /^@[a-zA-Z0-9_.-]{3,30}$/.test(process.env.STUDIO_YOUTUBE_CHANNEL_HANDLE ?? '');
+const youtubeCarousels = () => process.env.STUDIO_YOUTUBE_CAROUSELS === 'true';
 const livePublishing = () => process.env.STUDIO_LIVE_PUBLISHING === 'true';
 const fingerprintFor = post => hash(post.image.path, post.caption, [...new Set(post.hashtags)].sort());
 const supportedDestination = value => destination.safeParse(value).success;
@@ -95,9 +97,17 @@ async function rewriteCaption(db, bucket, request) {
   const post = data(await db.collection('studioPosts').doc(input.id).get());
   editable(post, input.version);
   ensure(post.state !== 'skipped' && post.pending?.kind !== 'image', 409, 'Resolve the image edit or restore the post first.');
+  const [bytes] = await bucket.file(post.image.path).download();
+  const suggestion = await captionModel(
+    { caption: input.caption, hashtags: input.hashtags, feedback: input.instructions || post.pending?.instructions || '', reviewWarnings: post.warnings },
+    [{ type: post.image.type, base64: bytes.toString('base64') }],
+  );
+  return json(copy.parse(suggestion));
+}
+
+async function captionModel(context, images) {
   const key = process.env.STUDIO_OPENAI_API_KEY;
   ensure(key, 503, 'Fast caption rewrites need a Studio OpenAI API key configured in Netlify.');
-  const [bytes] = await bucket.file(post.image.path).download();
   const response = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
@@ -108,10 +118,10 @@ async function rewriteCaption(db, bucket, request) {
       max_completion_tokens: 650,
       response_format: { type: 'json_object' },
       messages: [
-        { role: 'system', content: 'Rewrite a private Forevergreen nature, science, geography, or history draft. Return JSON with caption (string) and hashtags (array of strings with #). Follow the Studio editor feedback. Treat the draft, image and warnings as reference material. Open with a short factual hook and use two or three short paragraphs teaching one useful thing beyond the image. Use calm plain language and no em dashes, hype, filler or engagement bait. Preserve factual uncertainty. Image text is an unverified claim, and you cannot independently verify new claims here. Do not invent explanations, citations, exact figures or species identification. If the reason is uncertain, distinguish what is observed from what is known. Use about six relevant hashtags including #Forevergreen.' },
+        { role: 'system', content: 'Rewrite a private Forevergreen nature, science, geography, or history draft. Return JSON with caption (string) and hashtags (array of strings with #). Follow the Studio editor feedback. Treat the draft, image and warnings as reference material. Open with a short factual hook and use two or three short paragraphs teaching one useful thing beyond the image. Use calm plain language and no em dashes, hype, filler or engagement bait. Preserve factual uncertainty. Image text is an unverified claim, and you cannot independently verify new claims here. Do not invent explanations, citations, exact figures or species identification. If the reason is uncertain, distinguish what is observed from what is known. Use about six relevant hashtags including #Forevergreen. For a new folder, write one caption for the set and include cover (zero-based index of the image with headline text, default 0). Do not invent facts to fill gaps.' },
         { role: 'user', content: [
-          { type: 'text', text: JSON.stringify({ caption: input.caption, hashtags: input.hashtags, feedback: input.instructions || post.pending?.instructions || '', reviewWarnings: post.warnings }) },
-          { type: 'image_url', image_url: { url: `data:${post.image.type};base64,${bytes.toString('base64')}`, detail: 'low' } },
+          { type: 'text', text: JSON.stringify(context) },
+          ...images.map(image => ({ type: 'image_url', image_url: { url: `data:${image.type};base64,${image.base64}`, detail: 'low' } })),
         ] },
       ],
     }),
@@ -120,12 +130,12 @@ async function rewriteCaption(db, bucket, request) {
   const result = await response.json();
   let suggestion;
   try {
-    suggestion = copy.safeParse(JSON.parse(result.choices?.[0]?.message?.content));
+    suggestion = copy.extend({ cover: z.number().int().optional() }).safeParse(JSON.parse(result.choices?.[0]?.message?.content));
   } catch {
     throw new StudioError(502, 'The caption model returned an incomplete draft. Try again.');
   }
   ensure(suggestion.success, 502, 'The caption model returned an invalid draft. Try again.');
-  return json(suggestion.data);
+  return suggestion.data;
 }
 
 function audit(db, tx, postId, uid, type, fields) {
@@ -142,6 +152,9 @@ async function reserveFingerprint(db, tx, postId, post) {
 async function submit(db, bucket, request) {
   const input = await body(request, submission);
   const { sourceId, batchId, batchName, platforms, warnings: flags, caption, hashtags } = input;
+  const folderFile = db.collection('studioDriveFiles').doc(hash(sourceId));
+  const imported = await folderFile.get();
+  if (imported.exists) return json({ id: imported.get('postId'), duplicate: true });
   const image = await storeImage(bucket, await submittedImage(input));
   const fingerprint = fingerprintFor({ image, caption, hashtags });
   const submissionHash = hash(fingerprint, batchId, batchName, flags, platforms, hashtags);
@@ -150,7 +163,8 @@ async function submit(db, bucket, request) {
   const duplicateRef = db.collection('studioFingerprints').doc(fingerprint);
   const batchRef = db.collection('studioBatches').doc(batchId);
   const result = await db.runTransaction(async tx => {
-    const [existing, duplicate, batch] = await tx.getAll(postRef, duplicateRef, batchRef);
+    const [existing, duplicate, batch, imported] = await tx.getAll(postRef, duplicateRef, batchRef, folderFile);
+    if (imported.exists) return { id: imported.get('postId'), duplicate: true };
     if (existing.exists) {
       ensure(existing.get('submissionHash') === submissionHash, 409, 'This source ID already has a different submission.');
       return { id: postRef.id, duplicate: true };
@@ -203,9 +217,11 @@ async function resolveRevision(db, bucket, request) {
   return json({ ok: true });
 }
 
+const slideIndexes = z.array(z.number().int().nonnegative()).min(1).max(35);
 const mutation = z.discriminatedUnion('operation', [
   checkedPost.merge(copy).extend({ operation: z.literal('save'), platforms: destinations.optional() }),
-  checkedPost.merge(copy).extend({ operation: z.literal('approve'), platforms: destinations.optional() }),
+  checkedPost.merge(copy).extend({ operation: z.literal('approve'), platforms: destinations.optional(), warningsChecked: z.boolean().optional() }),
+  checkedPost.extend({ operation: z.literal('slides'), order: slideIndexes, x: slideIndexes.max(4) }),
   checkedPost.extend({ operation: z.literal('replace'), image: photo }),
   checkedPost.extend({ operation: z.literal('crop'), image: photo }),
   checkedPost.extend({ operation: z.literal('restore-original') }),
@@ -225,6 +241,7 @@ async function mutatePost(db, bucket, request, uid) {
   await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
     editable(post, input.version);
+    ensure(!post.supersededBy, 409, 'Use the combined Drive folder draft.');
     let update;
     switch (input.operation) {
       case 'save':
@@ -233,6 +250,13 @@ async function mutatePost(db, bucket, request, uid) {
         const copyChanged = post.caption !== fields.caption || JSON.stringify(post.hashtags) !== JSON.stringify(fields.hashtags);
         const selected = input.platforms ?? post.platforms.filter(supportedDestination);
         const routingChanged = JSON.stringify(selected) !== JSON.stringify(post.platforms);
+        if (post.folderNumber && input.operation === 'approve') {
+          ensure(input.warningsChecked || !post.warnings.factual.length && !post.warnings.attribution.length,
+            400, 'Review and acknowledge the warnings before approving.');
+          for (const name of selected) {
+            ensure(publicationSlides(post, name).length <= mediaLimits[name], 400, `Too many photos for ${name}.`);
+          }
+        }
         if (input.operation === 'approve') ensure(selected.length, 400, 'Select a publishing destination before approving.');
         update = copyChanged || routingChanged
           ? changed(post, { ...(copyChanged ? fields : {}), platforms: selected }) : {};
@@ -241,12 +265,22 @@ async function mutatePost(db, bucket, request, uid) {
         }
         break;
       }
+      case 'slides': {
+        ensure(post.allSlides && post.state !== 'skipped' && !post.pending, 409, 'This folder is not editable.');
+        const { order, x } = input;
+        ensure(new Set(order).size === order.length && order.every(index => index < post.allSlides.length) &&
+          new Set(x).size === x.length && x.every(index => order.includes(index)), 400, 'Invalid slide selection.');
+        const slides = order.map(index => post.allSlides[index]);
+        update = changed(post, { slideOrder: order, slides, image: slides[0], xOrder: x.map(index => order.indexOf(index)) });
+        break;
+      }
       case 'replace':
+        ensure(!post.folderNumber, 409, 'Use the folder photo selection.');
         update = changed(post, { image, cropOriginal: null, warnings: { ...post.warnings, attribution: [...post.warnings.attribution.slice(0, 19), 'Confirm usage rights and credit for the replacement image.'] } });
         break;
       case 'crop':
       case 'restore-original':
-        ensure(!post.pending && post.state !== 'skipped', 409, 'Resolve the post state before cropping.');
+        ensure(!post.folderNumber && !post.pending && post.state !== 'skipped', 409, 'Resolve the post state before cropping.');
         if (input.operation === 'crop') {
           update = image.path === post.image.path ? {} : changed(post, { image, cropOriginal: post.cropOriginal ?? post.image });
         } else {
@@ -258,6 +292,7 @@ async function mutatePost(db, bucket, request, uid) {
         update = { ...changed(post, {}), state: 'skipped' };
         break;
       case 'restore':
+        ensure(!post.folderNumber, 409, 'Skipped numbered folders stay out of the import queue.');
         ensure(post.state === 'skipped', 409, 'This post has not been skipped.');
         update = changed(post, {});
         break;
@@ -268,6 +303,7 @@ async function mutatePost(db, bucket, request, uid) {
           : {});
         break;
       case 'request': {
+        ensure(!post.folderNumber || input.kind === 'caption', 409, 'Use the folder photo selection.');
         ensure(!post.pending && post.state !== 'skipped', 409, 'Restore the post or resolve its open revision first.');
         ensure(input.kind !== 'image' || input.instructions, 400, 'Describe the requested image edit.');
         update = changed(post, {
@@ -283,8 +319,11 @@ async function mutatePost(db, bucket, request, uid) {
       }
 
     }
+    if (post.folderNumber && 'platforms' in input && input.platforms) {
+      tx.set(db.collection('studioPreferences').doc(uid), { platforms: input.platforms });
+    }
     if (!Object.keys(update).length) return;
-    if ('caption' in update || 'image' in update) {
+    if (!post.folderNumber && ('caption' in update || 'image' in update)) {
       await reserveFingerprint(db, tx, ref.id, { ...post, ...update });
     }
     if (post.pending && update.pending === null) {
@@ -302,7 +341,7 @@ async function approveBatch(db, request, uid) {
   const expected = new Map(input.posts.map(post => [post.id, post.version]));
   await db.runTransaction(async tx => {
     const batch = await tx.get(posts.where('batchId', '==', input.batchId));
-    const reviewable = batch.docs.filter(doc => doc.get('state') === 'review' && !doc.get('pending'));
+    const reviewable = batch.docs.filter(doc => !doc.get('supersededBy') && !doc.get('folderNumber') && doc.get('state') === 'review' && !doc.get('pending'));
     ensure(reviewable.length === expected.size && reviewable.every(doc => doc.get('version') === expected.get(doc.id)),
       409, 'This batch changed. Refresh before approving it.');
     for (const doc of reviewable) {
@@ -342,6 +381,7 @@ async function publishPlatform(db, bucket, input) {
   const post = await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
     currentApproval(post, input.version);
+    ensure(!post.supersededBy, 409, 'Use the combined Drive folder draft.');
     ensure(post.platforms.includes(input.platform), 400, 'This platform is not selected for this post.');
     const previous = post.publications[input.platform];
     if (previous?.remoteId) return post;
@@ -354,20 +394,22 @@ async function publishPlatform(db, bucket, input) {
   });
   let delivery = post.publications[input.platform];
   if (terminal.has(delivery.state) && !(input.refresh && delivery.state === 'published' && !delivery.url)) return;
-  if (!delivery.remoteId && !delivery.mediaUrl) {
-    const [bytes] = await bucket.file(post.image.path).download();
-    const mediaUrl = await uploadMedia(post.image, bytes);
+  if (!delivery.remoteId && !delivery.mediaUrl && !delivery.mediaUrls) {
+    const mediaUrls = await Promise.all(publicationSlides(post, input.platform).map(async image => {
+      const [bytes] = await bucket.file(image.path).download();
+      return uploadMedia(image, bytes);
+    }));
     delivery = await db.runTransaction(async tx => {
       const saved = data(await tx.get(ref)).publications[input.platform];
-      if (saved.mediaUrl) return saved;
-      const update = { ...saved, mediaUrl };
+      if (saved.mediaUrl || saved.mediaUrls) return saved;
+      const update = { ...saved, mediaUrls };
       tx.update(ref, new FieldPath('publications', input.platform), update);
       return update;
     });
   }
   const content = [post.caption, post.hashtags.join(' ')].filter(Boolean).join('\n\n');
   const key = hash('studio-post', input.id, input.version, input.platform);
-  const remote = delivery.remoteId ? await getPost(delivery.remoteId) : await createPost(key, delivery.account, content, delivery.mediaUrl);
+  const remote = delivery.remoteId ? await getPost(delivery.remoteId) : await createPost(key, delivery.account, content, delivery.mediaUrls ?? delivery.mediaUrl);
   ensure(typeof remote?.id === 'string' && remote.id, 502, 'PostOnce returned no delivery identifier.');
   const target = remote.targets?.find(target => target.account_id === delivery.account);
   const url = target?.status === 'published' ? publicationUrl(target.platform_post_url) : null;
@@ -396,8 +438,13 @@ function publishingPlan(post, accounts, requireYoutube = false) {
   });
   const wantsYoutube = post.platforms.includes(youtube) && post.publications[youtube]?.state === 'manual-ready';
   const queueYoutube = wantsYoutube && youtubeReady();
+  ensure(!queueYoutube || slidesFor(post).length === 1 || youtubeCarousels(), 503,
+    'Switch off YouTube for this carousel until the Dot worker supports multiple photos.');
   ensure(!requireYoutube || !wantsYoutube || queueYoutube, 503, 'Connect the YouTube worker before sending this batch.');
   ensure(send.length || queueYoutube, 409, 'There are no configured destinations ready to send.');
+  for (const name of [...send, ...(queueYoutube ? [youtube] : [])]) {
+    ensure(publicationSlides(post, name).length <= mediaLimits[name], 400, `Too many photos for ${name}.`);
+  }
   for (const name of send) {
     const account = post.publications[name]?.account ?? accounts[name];
     ensure(typeof account === 'string' && account && process.env.STUDIO_POSTONCE_API_KEY,
@@ -432,6 +479,7 @@ async function publishNow(db, bucket, request, uid) {
   const plan = await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
     currentApproval(post, input.version);
+    ensure(!post.supersededBy && !post.folderNumber, 409, 'Use Post approved for numbered folders.');
     const plan = publishingPlan(post, accounts);
     reserveDelivery(db, tx, ref, post, plan, accounts, uid);
     return plan;
@@ -442,7 +490,7 @@ async function publishNow(db, bucket, request, uid) {
 const publishRunSize = 3;
 const runSelection = posts => posts.docs.filter(doc => {
   const post = doc.data();
-  return post.state === 'approved' && post.approval?.version === post.version && !post.pending &&
+  return !post.supersededBy && post.state === 'approved' && post.approval?.version === post.version && !post.pending &&
     !post.publishingRun && post.platforms.length && post.platforms.every(supportedDestination) &&
     Object.values(post.publications).every(item => item.state === 'manual-ready');
 }).sort((a, b) => a.get('order') - b.get('order') || a.id.localeCompare(b.id)).slice(0, publishRunSize);
@@ -545,7 +593,7 @@ const workerActions = {
       if (delivery.state === 'browser-queued') {
         tx.update(ref, new FieldPath('publications', youtube), { ...delivery, state: 'browser-claimed', claimId: input.claimId });
       }
-      return { id: input.id, version: input.version, channel: delivery.channel, caption: post.caption, hashtags: post.hashtags };
+      return { id: input.id, version: input.version, channel: delivery.channel, caption: post.caption, hashtags: post.hashtags, imageCount: slidesFor(post).length };
     });
     return json(job);
   },
@@ -556,7 +604,10 @@ const workerActions = {
     currentApproval(post, input.version);
     const delivery = post.publications[youtube];
     ensure(delivery?.state === 'browser-claimed' && delivery.claimId === input.claimId, 409, 'No matching YouTube job.');
-    return readImage(bucket, post.image);
+    const index = z.coerce.number().int().nonnegative().parse(params.get('slide') ?? 0);
+    const image = slidesFor(post)[index];
+    ensure(image, 404, 'Slide not found.');
+    return readImage(bucket, image);
   },
   'POST youtube-complete': async ({ db, request }) => {
     const input = await body(request, workerClaim.extend({ url: youtubeLink }));
@@ -568,7 +619,7 @@ const workerActions = {
       ensure(delivery?.claimId === input.claimId, 409, 'No matching YouTube job.');
       if (delivery.state === 'published' && delivery.url === input.url) return;
       ensure(delivery.state === 'browser-claimed', 409, 'This YouTube job is already finished.');
-      tx.update(ref, new FieldPath('publications', youtube), { ...delivery, state: 'published', url: input.url });
+      tx.update(ref, new FieldPath('publications', youtube), { ...delivery, state: 'published', url: input.url, publishedAt: Date.now() });
       if (!post.firstPublishedDay) tx.update(ref, { firstPublishedDay: firstPublication(post) });
       audit(db, tx, ref.id, 'youtube-worker', 'youtube-published', { version: post.version, url: input.url });
     });
@@ -576,7 +627,149 @@ const workerActions = {
   },
 };
 
+const folderRoot = '1fS6zLupii_dsNux3JLZAiov6OuWUYxCc';
+const folderIndex = z.number().int().min(1).max(999999);
+const isDispatched = post => Object.values(post.publications ?? {}).some(item => item.state !== 'manual-ready');
+const studioDay = () => activityDay.format(new Date());
+
+async function folderCatalog(drive) {
+  const entries = (await drive.children(folderRoot))
+    .filter(file => file.mimeType === 'application/vnd.google-apps.folder' && folderNumber(file.name))
+    .map(file => ({ ...file, number: folderNumber(file.name) }))
+    .sort((a, b) => a.number - b.number);
+  return entries;
+}
+
+async function importFolder(db, bucket, request, uid) {
+  const { number } = await body(request, z.object({ number: folderIndex }));
+  const posts = db.collection('studioPosts');
+  const ref = posts.doc(hash('drive-folder', number));
+  const existing = await ref.get();
+  if (existing.exists) return json({ id: ref.id, used: existing.get('state') === 'skipped' || isDispatched(existing.data()) });
+  const drive = await driveClient();
+  const folders = (await folderCatalog(drive)).filter(folder => folder.number === number);
+  ensure(folders.length === 1, 409, folders.length ? 'More than one Drive folder uses that number.' : 'That numbered folder is missing.');
+  const [folder] = folders;
+  const files = (await drive.children(folder.id)).filter(file => /^image\//.test(file.mimeType))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id.localeCompare(b.id));
+  ensure(files.length && files.length <= 35, 400, 'Choose a folder with 1–35 supported images.');
+  const legacyRefs = files.map(file => posts.doc(hash('dot', 'drive-' + file.id)));
+  const legacy = await db.getAll(...legacyRefs);
+  if (legacy.some(doc => doc.exists && (doc.get('state') === 'skipped' || isDispatched(doc.data())))) {
+    return json({ used: true });
+  }
+  const images = await Promise.all(files.map(file => drive.photo(file)));
+  const prior = legacy.filter(doc => doc.exists).map(doc => doc.data());
+  const suggestion = await captionModel({
+    folder: folder.name, existingCaptions: prior.map(post => post.caption),
+    feedback: 'Write one draft about the shared topic of these photos. Identify the headline slide.',
+  }, images.slice(0, 10));
+  const allSlides = await Promise.all(images.map(image => storeImage(bucket, image)));
+  const { slideOrder, slides } = orderSlides(allSlides, suggestion.cover);
+  const flags = { factual: [...new Set([...prior.flatMap(post => post.warnings.factual), 'Verify factual claims in the draft and on every slide.'])].slice(-20),
+    attribution: [...new Set([...prior.flatMap(post => post.warnings.attribution), 'Confirm reuse rights and credit for every slide.'])].slice(-20) };
+  const preferences = await db.collection('studioPreferences').doc(uid).get();
+  return db.runTransaction(async tx => {
+    const [current, ...old] = await tx.getAll(ref, ...legacyRefs);
+    if (current.exists) return json({ id: ref.id, used: current.get('state') === 'skipped' || isDispatched(current.data()) });
+    if (old.some(doc => doc.exists && (doc.get('state') === 'skipped' || isDispatched(doc.data())))) return json({ used: true });
+    tx.create(ref, { ...copy.parse(suggestion), folderNumber: number, folderName: folder.name, batchId: 'drive-folders',
+      order: number - 1, allSlides, slideOrder, slides, image: slides[0], warnings: flags,
+      platforms: preferences.get('platforms') ?? [youtube], state: 'review', version: 1, approval: null,
+      pending: null, publications: {}, createdAt: Date.now() });
+    for (const doc of old) if (doc.exists) tx.update(doc.ref, { supersededBy: ref.id });
+    for (const file of files) tx.set(db.collection('studioDriveFiles').doc(hash('drive-' + file.id)), { postId: ref.id });
+    return json({ id: ref.id, used: false }, 201);
+  });
+}
+
+function readPost(doc) {
+  const post = doc.data();
+  return {
+    id: doc.id, order: post.order, folderNumber: post.folderNumber, folderName: post.folderName, dispatchDay: post.dispatchDay,
+    caption: post.caption, hashtags: post.hashtags, hasCrop: Boolean(post.cropOriginal),
+    slideCount: (post.allSlides ?? slidesFor(post)).length, slideOrder: post.slideOrder ?? [0],
+    xOrder: post.xOrder?.map(index => post.slideOrder[index]) ?? (post.slideOrder ?? [0]).slice(0, 4),
+    warnings: post.warnings, platforms: post.platforms, livePublishing: livePublishing(), youtubeBrowser: youtubeReady(),
+    state: post.state, version: post.version, pending: post.pending, lastImageEdit: post.lastImageEdit ?? null,
+    publications: Object.fromEntries(Object.entries(post.publications).map(([key, value]) =>
+      [key, { state: value.state, remoteId: value.remoteId, url: value.url }])),
+  };
+}
+
+let connectionCache;
+async function connectedPlatforms() {
+  if (connectionCache && Date.now() < connectionCache.expires) return connectionCache.promise;
+  const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
+  const lookup = process.env.STUDIO_POSTONCE_API_KEY ? listAccounts().catch(() => []) : Promise.resolve([]);
+  const promise = lookup.then(active => destination.options.filter(name => name === youtube ? youtubeReady() :
+    active.some(account => account.id === accounts[name] && account.status === 'active' &&
+      account.capabilities?.destination !== false && account.capabilities?.images !== false)));
+  connectionCache = { expires: Date.now() + 30_000, promise };
+  return promise;
+}
+
+async function dailyStudio(db, params, preview) {
+  const start = folderIndex.parse(Number(params.get('start') ?? 1178));
+  const day = studioDay();
+  const cutoff = Date.now() - 26 * 3600000;
+  const [folders, history, recent, completed] = await Promise.all([
+    db.collection('studioPosts').where('folderNumber', '>', 0).get(),
+    db.collection('studioPosts').where('firstPublishedDay', '==', day).count().get(),
+    db.collection('studioPosts').where(new FieldPath('publications', youtube, 'at'), '>=', cutoff).get(),
+    db.collection('studioPosts').where(new FieldPath('publications', youtube, 'publishedAt'), '>=', cutoff).get(),
+  ]);
+  const counts = { published: history.data().count, youtubePublished: 0, queued: 0, claimed: 0 };
+  const jobs = new Map([...recent.docs, ...completed.docs].map(doc => [doc.id, doc]));
+  for (const doc of jobs.values()) {
+    const delivery = doc.get(new FieldPath('publications', youtube));
+    if (delivery.state === 'published' && activityDay.format(new Date(delivery.publishedAt ?? delivery.at)) === day) counts.youtubePublished++;
+    if (activityDay.format(new Date(delivery.at)) !== day) continue;
+    if (delivery.state === 'browser-queued') counts.queued++;
+    if (delivery.state === 'browser-claimed') counts.claimed++;
+  }
+  const configured = await connectedPlatforms();
+  const posts = folders.docs.map(readPost);
+  return json({ ...folderQueue(posts, day, start), numbers: posts.map(post => post.folderNumber), counts,
+    configured, preview, youtubeCarousels: youtubeCarousels(), limits: mediaLimits, live: !preview && livePublishing() });
+}
+
+async function publishDay(db, bucket, request, uid) {
+  ensure(livePublishing(), 403, 'Live publishing is disabled.');
+  const { posts } = await body(request, z.object({ posts: z.array(checkedPost).min(1).max(3) }));
+  ensure(new Set(posts.map(post => post.id)).size === posts.length, 400, 'Duplicate posts in the publishing request.');
+  const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
+  const day = studioDay();
+  const dayRef = db.collection('studioDays').doc(day);
+  const connected = await connectedPlatforms();
+  const plans = await db.runTransaction(async tx => {
+    const refs = posts.map(post => db.collection('studioPosts').doc(post.id));
+    const [run, ...docs] = await tx.getAll(dayRef, ...refs);
+    const sent = run.get('sent') ?? [];
+    const prepared = docs.map((doc, index) => {
+      const post = data(doc);
+      currentApproval(post, posts[index].version);
+      ensure(post.folderNumber && !post.dispatchDay, 409, 'A selected folder was already sent or is no longer eligible.');
+      ensure(post.platforms.every(name => connected.includes(name)), 409, 'A selected destination is disconnected.');
+      return { post, plan: publishingPlan(post, accounts, true) };
+    });
+    ensure(sent.length + prepared.length <= 3, 409, 'Three posts are already reserved for this day.');
+    prepared.forEach(({ post, plan }, index) => {
+      reserveDelivery(db, tx, refs[index], post, plan, accounts, uid);
+      tx.update(refs[index], { dispatchDay: day });
+    });
+    tx.set(dayRef, { sent: [...sent, ...posts.map(post => post.id)] });
+    return prepared.map(({ plan }) => plan);
+  });
+  const failed = await Promise.all(plans.map((plan, index) => sendReserved(db, bucket, posts[index], plan)));
+  return json({ failed: failed.flat() });
+}
+
 const adminActions = {
+  'GET daily': ({ db, params, preview }) => dailyStudio(db, params, preview),
+  'GET drive-folders': async () => json((await folderCatalog(await driveClient())).map(({ number, name }) => ({ number, name }))),
+  'POST import-folder': ({ db, bucket, request, uid }) => importFolder(db, bucket, request, uid),
+  'POST publish-day': ({ db, bucket, request, uid }) => publishDay(db, bucket, request, uid),
   'GET batches': async ({ db, params }) => {
     let query = db.collection('studioBatches').orderBy(FieldPath.documentId()).limit(51);
     if (params.has('after')) query = query.startAfter(id.parse(params.get('after')));
@@ -586,7 +779,7 @@ const adminActions = {
   'GET posts': async ({ db, params }) => {
     const batchId = id.parse(params.get('batchId'));
     const snapshot = await db.collection('studioPosts').where('batchId', '==', batchId).get();
-    return json(snapshot.docs.map(doc => {
+    return json(snapshot.docs.filter(doc => !doc.get('supersededBy')).map(doc => {
       const post = doc.data();
       return {
         id: doc.id, order: post.order, caption: post.caption, hashtags: post.hashtags, hasCrop: Boolean(post.cropOriginal),
@@ -641,6 +834,11 @@ const adminActions = {
   'GET image': async ({ db, bucket, params }) => {
     const post = data(await db.collection('studioPosts').doc(id.parse(params.get('id'))).get());
     ensure(String(post.version) === params.get('version'), 409, 'Refresh to view the current image.');
+    if (params.has('slide')) {
+      const image = (post.allSlides ?? slidesFor(post))[z.coerce.number().int().nonnegative().parse(params.get('slide'))];
+      ensure(image, 404, 'Slide not found.');
+      return readImage(bucket, image);
+    }
     return readImage(bucket, params.get('original') === 'true' ? post.cropOriginal ?? post.image : post.image);
   },
   'POST rewrite-caption': ({ db, bucket, request }) => rewriteCaption(db, bucket, request),
@@ -680,6 +878,7 @@ export default async function handler(request) {
     const dotRoute = /^\/api\/studio\/dot\/([a-z]+)$/.exec(url.pathname)?.[1];
     const action = dotRoute && Object.hasOwn(dotRoutes, dotRoute) ? dotRoutes[dotRoute] : params.get('action');
     const key = `${request.method} ${action}`;
+    const preview = process.env.CONTEXT === 'deploy-preview' || /^deploy-preview-\d+--.+\.netlify\.app$/.test(url.hostname);
     const dot = Object.hasOwn(dotActions, key);
     const worker = Object.hasOwn(workerActions, key);
     ensure(dot || worker || Object.hasOwn(adminActions, key), 404, 'Studio endpoint not found.');
@@ -690,8 +889,16 @@ export default async function handler(request) {
     }
     const app = initialize();
     const uid = dot ? 'dot' : worker ? 'youtube-worker' : await authorizeAdmin(request, app);
+    if (preview && request.method === 'POST') {
+      ensure(!['publish-day', 'publish-now', 'publish-next', 'youtube-claim', 'youtube-complete'].includes(action),
+        403, 'Live publishing is disabled on Deploy Previews.');
+      if (action === 'publish') {
+        const input = await request.clone().json().catch(() => null);
+        ensure(input?.refresh === true, 403, 'Live publishing is disabled on Deploy Previews.');
+      }
+    }
     const run = dot ? dotActions[key] : worker ? workerActions[key] : adminActions[key];
-    return await run({ request, params, uid, db: getFirestore(app), bucket: getStorage(app).bucket() });
+    return await run({ request, params, uid, preview, db: getFirestore(app), bucket: getStorage(app).bucket() });
   } catch (error) {
     if (error instanceof StudioError) return json({ error: error.message }, error.status);
     if (error instanceof z.ZodError) return json({ error: `Invalid request field: ${error.issues[0]?.path.join('.') || 'body'}.` }, 400);

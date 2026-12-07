@@ -38,7 +38,9 @@ export async function uploadMedia(image, bytes) {
 
 export const createPost = (key, account, content, url) => api('/posts', {
   method: 'POST', key,
-  body: { external_id: key, content, media: [{ url, type: 'image' }], targets: [{ account_id: account }] },
+  body: { external_id: key, content, media: [url].flat().map(url => ({ url, type: 'image' })), targets: [{ account_id: account }] },
 });
 
 export const getPost = id => api(`/posts/${encodeURIComponent(id)}`);
+
+export const listAccounts = () => api('/accounts');
