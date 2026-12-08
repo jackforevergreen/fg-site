@@ -377,7 +377,8 @@ async function approveBatch(db, request, uid) {
 }
 
 async function publish(db, bucket, request) {
-  const input = await body(request, checkedPost.extend({ platform, refresh: z.boolean().default(false), resume: z.boolean().optional() }));
+  const input = await body(request, checkedPost.extend({ platform, refresh: z.boolean().default(false), resume: z.boolean().optional(), resumeCaption: copy.shape.caption.optional() }));
+  ensure(input.resumeCaption === undefined || (input.resume && !input.refresh), 400, 'Caption changes require resuming an unconfirmed send.');
   await publishPlatform(db, bucket, input);
   const post = data(await db.collection('studioPosts').doc(input.id).get());
   return json({ ok: true, delivery: historyDelivery(input.platform, post.publications[input.platform]) });
@@ -418,12 +419,17 @@ async function publishPlatform(db, bucket, input, uploads = new Map()) {
     if (input.resume && !previous?.remoteId) {
       ensure(previous?.state === 'sending', 409, 'Only an unconfirmed send can be resumed.');
     }
+    if (input.resumeCaption !== undefined) {
+      ensure(previous?.state === 'sending' && !previous.remoteId && !previous.mediaUrls && !previous.mediaUrl,
+        409, 'This delivery may already have been submitted to PostOnce. Resume with its existing caption.');
+    }
     if (previous?.remoteId) return post;
     ensure(!input.refresh, 409, 'This delivery has no PostOnce ID yet.');
     const account = previous?.account ?? accounts[input.platform];
     ensure(typeof account === 'string' && account && process.env.STUDIO_POSTONCE_API_KEY, 503, 'Configure the PostOnce account and API key first.');
-    const publication = previous ?? { state: 'sending', account };
-    if (!previous) tx.update(ref, new FieldPath('publications', input.platform), publication);
+    const publication = { ...(previous ?? { state: 'sending', account }),
+      ...(input.resumeCaption !== undefined && { resumeCaption: input.resumeCaption }) };
+    if (!previous || input.resumeCaption !== undefined) tx.update(ref, new FieldPath('publications', input.platform), publication);
     return { ...post, publications: { ...post.publications, [input.platform]: publication } };
   });
   let delivery = post.publications[input.platform];
@@ -455,7 +461,7 @@ async function publishPlatform(db, bucket, input, uploads = new Map()) {
         return update;
       });
     }
-    const content = [post.caption, post.hashtags.join(' ')].filter(Boolean).join('\n\n');
+    const content = [delivery.resumeCaption ?? post.caption, post.hashtags.join(' ')].filter(Boolean).join('\n\n');
     const key = hash('studio-post', input.id, input.version, input.platform);
     const remote = await postOnceStep(delivery.remoteId ? 'Check PostOnce status' : 'Create PostOnce post', async () => {
       const result = delivery.remoteId ? await getPost(delivery.remoteId) : await createPost(key, delivery.account, content, delivery.mediaUrls ?? delivery.mediaUrl);
@@ -838,7 +844,8 @@ function historyDelivery(name, delivery) {
   const state = name !== youtube && delivery.state === 'sending' && !delivery.remoteId
     ? 'needs-attention' : delivery.state;
   const resumable = state === 'needs-attention' && supportedDestination(name) && livePublishing();
-  return { state, url, refreshable, resumable, diagnostic: delivery.diagnostic ?? null };
+  return { state, url, refreshable, resumable, captionEditable: resumable && !delivery.mediaUrls && !delivery.mediaUrl,
+    resumeCaption: delivery.resumeCaption ?? null, diagnostic: delivery.diagnostic ?? null };
 }
 
 async function postingHistory(db, params) {
