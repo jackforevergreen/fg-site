@@ -279,7 +279,7 @@ export function DailyStudio({ user }: { user: User }) {
 
   const available = [...new Map(folders.map(folder => [folder.number, folder])).values()];
   const drafts = day?.drafts ?? [];
-  const defaultSlots = Array.from({ length: 3 }, (_, index) => day?.today[index]?.folderNumber ?? null);
+  const defaultSlots = Array.from({ length: Math.max(3, day?.today.length ?? 0) }, (_, index) => day?.today[index]?.folderNumber ?? null);
   if (day?.preview && !defaultSlots.some(Boolean) && drafts.some(post => post.folderNumber === 1176)) defaultSlots[0] = 1176;
   const savedSlots = selection?.day === day?.day ? selection?.slots : undefined;
   const slots = [...(savedSlots ?? defaultSlots)];
@@ -288,6 +288,7 @@ export function DailyStudio({ user }: { user: User }) {
     if (slots.includes(number)) continue;
     const index = slots.findIndex(item => item === null || !sent.includes(item));
     if (index >= 0) slots[index] = number;
+    else slots.push(number);
   }
   const replacements = [...defaultSlots, ...(day?.upcoming ?? []).map(post => post.folderNumber)];
   for (const [index, number] of slots.entries()) {
@@ -301,7 +302,7 @@ export function DailyStudio({ user }: { user: User }) {
   useEffect(() => {
     if (!auto || !day || !folders.length || importing) return;
     const candidates = folders.filter(folder => folder.number >= start && !day.numbers.includes(folder.number));
-    const number = requested || (!day.preview && day.today.length + day.upcoming.length < 9 ? candidates[0]?.number : undefined);
+    const number = requested || (!day.preview && day.today.filter(post => !post.dispatchDay).length + day.upcoming.length < 9 ? candidates[0]?.number : undefined);
     if (!number) return;
     setImporting(true);
     void studioRequest(user, "import-folder", {}, { number }).then(response => response.json())
@@ -338,12 +339,19 @@ export function DailyStudio({ user }: { user: User }) {
     if (!window.confirm(`Send ${approved.length} approved posts to their selected platforms?`)) return;
     setPosting(true);
     try {
-      const response = await studioRequest(user, "publish-day", {}, { posts: approved.map(({ id, version }) => ({ id, version })) });
-      const { failed } = await response.json();
+      const failed: string[] = [];
+      for (let index = 0; index < approved.length; index += 3) {
+        const posts = approved.slice(index, index + 3).map(({ id, version }) => ({ id, version }));
+        const response = await studioRequest(user, "publish-day", {}, { posts });
+        failed.push(...(await response.json()).failed);
+      }
       await reload();
-      setMessage(failed.length ? `Check these deliveries: ${[...new Set(failed)].join(", ")}.` : "Approved posts sent. YouTube jobs are queued for Dot.");
-    } catch (error) { setMessage(failure(error)); }
-    finally { setPosting(false); }
+      setMessage(failed.length ? `Check these deliveries: ${[...new Set(failed)].join(", ")}.` : approved.some(post => post.platforms.includes("youtube-community"))
+        ? "Approved posts sent. YouTube jobs are queued for Dot." : "Approved posts sent.");
+    } catch (error) {
+      setMessage(failure(error));
+      await reload().catch(() => {});
+    } finally { setPosting(false); }
   }
 
   return <div className="space-y-4">
@@ -369,8 +377,8 @@ export function DailyStudio({ user }: { user: User }) {
     {driveError && <p role="alert" className="text-sm text-[#8c3829]">{driveError} <button className={button} onClick={catalog}>Retry Drive</button></p>}
     {message && <p role="status" className="break-words text-sm">{message}</p>}
     {importing && <p role="status" className="text-sm">Preparing the next folder…</p>}
-    <section aria-label="Today’s three posts">
-      <h2 className="mb-2 text-lg font-bold">Today’s three posts</h2>
+    <section aria-label="Today’s posts">
+      <h2 className="mb-2 text-lg font-bold">Today’s posts</h2>
       <div className="grid grid-cols-3 gap-2">
         {slots.map((number, index) => {
           const post = drafts.find(item => item.folderNumber === number);
@@ -383,6 +391,14 @@ export function DailyStudio({ user }: { user: User }) {
           </button>;
         })}
       </div>
+      <button className={`${button} mt-2 mr-2`} disabled={!day || posting}
+        onClick={() => {
+          if (!day) return;
+          const lineup = { day: day.day, slots: [...slots, null] };
+          setSelection(lineup);
+          localStorage.setItem(selectionKey, JSON.stringify(lineup));
+          setActiveSlot(slots.length);
+        }}>Add another post</button>
       {slots[activeSlot] && !active?.dispatchDay && <button className={`${button} mt-2`}
         disabled={importing} onClick={() => chooseFolder(null)}>Remove from today</button>}
     </section>

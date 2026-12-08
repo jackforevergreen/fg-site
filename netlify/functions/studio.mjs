@@ -763,12 +763,10 @@ async function publishDay(db, bucket, request, uid) {
   ensure(new Set(posts.map(post => post.id)).size === posts.length, 400, 'Duplicate posts in the publishing request.');
   const accounts = JSON.parse(process.env.STUDIO_POSTONCE_ACCOUNTS || '{}');
   const day = studioDay();
-  const dayRef = db.collection('studioDays').doc(day);
   const connected = await connectedPlatforms();
   const plans = await db.runTransaction(async tx => {
     const refs = posts.map(post => db.collection('studioPosts').doc(post.id));
-    const [run, ...docs] = await tx.getAll(dayRef, ...refs);
-    const sent = run.get('sent') ?? [];
+    const docs = await tx.getAll(...refs);
     const prepared = docs.map((doc, index) => {
       const post = data(doc);
       currentApproval(post, posts[index].version);
@@ -776,19 +774,38 @@ async function publishDay(db, bucket, request, uid) {
       ensure(post.platforms.every(name => connected.includes(name)), 409, 'A selected destination is disconnected.');
       return { post, plan: publishingPlan(post, accounts, true) };
     });
-    ensure(sent.length + prepared.length <= 3, 409, 'Three posts are already reserved for this day.');
     prepared.forEach(({ post, plan }, index) => {
       reserveDelivery(db, tx, refs[index], post, plan, accounts, uid);
       tx.update(refs[index], { dispatchDay: day });
     });
-    tx.set(dayRef, { sent: [...sent, ...posts.map(post => post.id)] });
     return prepared.map(({ plan }) => plan);
   });
   const failed = await Promise.all(plans.map((plan, index) => sendReserved(db, bucket, posts[index], plan)));
   return json({ failed: failed.flat() });
 }
 
+async function postingHistory(db, params) {
+  const before = params.get('before') ?? studioDay();
+  const last = new Date(`${before}T00:00:00Z`);
+  ensure(Number.isFinite(last.getTime()) && last.toISOString().slice(0, 10) === before, 400, 'Choose a valid date.');
+  const first = new Date(last.getTime() - 29 * 86400000).toISOString().slice(0, 10);
+  const snapshots = await Promise.all(['dispatchDay', 'firstPublishedDay'].map(field =>
+    db.collection('studioPosts').where(field, '>=', first).where(field, '<=', before).get()));
+  const docs = new Map(snapshots.flatMap(snapshot => snapshot.docs.map(doc => [doc.id, doc])));
+  const items = [...docs.values()].flatMap(doc => {
+    const post = doc.data();
+    const day = post.dispatchDay ?? post.firstPublishedDay;
+    if (day < first || day > before) return [];
+    return [{ id: doc.id, day, number: post.folderNumber ?? null, order: post.order, caption: post.caption,
+      platforms: post.platforms,
+      statuses: Object.fromEntries(Object.entries(post.publications ?? {}).map(([name, delivery]) =>
+        [name, { state: delivery.state, url: publicationUrl(delivery.url) }])) }];
+  }).sort((a, b) => b.day.localeCompare(a.day) || (a.number ?? a.order) - (b.number ?? b.order));
+  return json({ items, before: new Date(last.getTime() - 30 * 86400000).toISOString().slice(0, 10) });
+}
+
 const adminActions = {
+  'GET posting-history': ({ db, params }) => postingHistory(db, params),
   'GET daily': ({ db, params, preview }) => dailyStudio(db, params, preview),
   'GET drive-folders': async () => {
     const folders = await folderCatalog(await driveClient());

@@ -19,8 +19,8 @@ test('folder selection backfills skips and leaves sent posts in history', () => 
     { folderNumber: 1175, dispatchDay: '2026-12-07' }, { folderNumber: 1174, dispatchDay: '2026-12-06' },
     { folderNumber: 1179 }, { folderNumber: 1180 },
   ], '2026-12-07', 1176);
-  assert.deepEqual(queue.today.map(post => post.folderNumber), [1175, 1177, 1178]);
-  assert.deepEqual(queue.upcoming.map(post => post.folderNumber), [1179, 1180]);
+  assert.deepEqual(queue.today.map(post => post.folderNumber), [1175, 1177, 1178, 1179]);
+  assert.deepEqual(queue.upcoming.map(post => post.folderNumber), [1180]);
   const slides = [0, 1, 2, 3, 4, 5];
   assert.deepEqual(publicationSlides({ slides }, 'x'), [0, 1, 2, 3]);
   assert.deepEqual(publicationSlides({ slides, xOrder: [4, 2, 5, 0] }, 'x'), [4, 2, 5, 0]);

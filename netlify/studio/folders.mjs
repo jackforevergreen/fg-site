@@ -20,8 +20,8 @@ export function folderQueue(posts, today, start) {
   const postedToday = posts.filter(post => post.dispatchDay === today);
   const remaining = posts.filter(post => !post.dispatchDay && post.state !== 'skipped' && post.folderNumber >= start)
     .sort((a, b) => a.folderNumber - b.folderNumber);
-  return { today: [...postedToday.sort((a, b) => a.folderNumber - b.folderNumber), ...remaining.slice(0, Math.max(0, 3 - postedToday.length))],
-    upcoming: remaining.slice(Math.max(0, 3 - postedToday.length), Math.max(0, 3 - postedToday.length) + 6) };
+  return { today: [...postedToday.sort((a, b) => a.folderNumber - b.folderNumber), ...remaining.slice(0, 3)],
+    upcoming: remaining.slice(3, 3 + 6) };
 }
 
 export async function driveClient() {

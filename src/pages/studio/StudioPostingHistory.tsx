@@ -1,0 +1,77 @@
+import { useEffect, useState } from "react";
+import type { User } from "firebase/auth";
+import { getStudio } from "./api";
+
+const platforms = { instagram: "Instagram", facebook: "Facebook", threads: "Threads", x: "X", tiktok: "TikTok", "youtube-community": "YouTube" };
+const labels: Record<string, string> = { published: "Published", "browser-queued": "Queued for Dot", "browser-claimed": "Claimed by Dot",
+  pending: "Pending", sending: "Sending", processing: "Processing", failed: "Failed", "manual-ready": "Ready", skipped: "Skipped" };
+type Row = {
+  id: string; day: string; number: number | null; order: number; caption: string; platforms: string[];
+  statuses: Record<string, { state: string; url?: string }>;
+};
+type HistoryPage = { items: Row[]; before: string };
+const dateLabel = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
+
+export function StudioPostingHistory({ user }: { user: User }) {
+  const [rows, setRows] = useState<Row[]>([]);
+  const [before, setBefore] = useState<string>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [page, setPage] = useState<string>();
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    getStudio<HistoryPage>(user, "posting-history", page ? { before: page } : {}, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setRows(previous => page ? [...previous, ...result.items] : result.items);
+        setBefore(result.before);
+      })
+      .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "History could not load."); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [user, page]);
+
+  const groups = new Map<string, Row[]>();
+  for (const row of rows) {
+    const group = groups.get(row.day) ?? [];
+    group.push(row);
+    groups.set(row.day, group);
+  }
+  return <div className="mt-4 space-y-3">
+    {error && <p role="alert" className="text-sm text-[#8c3829]">{error}</p>}
+    {!rows.length && !loading && !error && <p className="text-sm">No posts found in the loaded dates.</p>}
+    <div className="max-h-[65vh] space-y-4 overflow-y-auto">
+      {[...groups].map(([day, posts]) => <section key={day} className="overflow-hidden rounded-xl border border-[#dce5dc]">
+        <h3 className="bg-[#edf3eb] px-3 py-2 font-semibold">{dateLabel.format(new Date(`${day}T00:00:00Z`))} · ET</h3>
+        <div className="overflow-x-auto" tabIndex={0} aria-label={`Posts for ${day}`}>
+          <table className="w-full min-w-[46rem] text-left text-sm">
+            <thead className="border-b border-[#dce5dc]">
+              <tr><th className="px-3 py-2" scope="col">Post</th>
+                {Object.entries(platforms).map(([name, label]) => <th scope="col" key={name} className="px-3 py-2">{label}</th>)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#dce5dc]">
+              {posts.map(post => <tr key={post.id}>
+                <th scope="row" className="max-w-52 px-3 py-3 align-top">
+                  {post.number ? `Folder ${post.number}` : `Photo ${post.order + 1}`}
+                  <span className="mt-1 line-clamp-2 block font-normal text-[#597062]">{post.caption}</span>
+                </th>
+                {Object.keys(platforms).map(name => {
+                  const delivery = post.statuses[name];
+                  return <td className="px-3 py-3 align-top" key={name}>
+                    {delivery?.url ? <a href={delivery.url} target="_blank" rel="noreferrer" className="font-semibold text-[#175c3d] underline">{labels[delivery.state] || delivery.state} ↗</a>
+                      : delivery ? labels[delivery.state] || delivery.state : post.platforms.includes(name) ? "Not sent" : "—"}
+                  </td>;
+                })}
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+      </section>)}
+    </div>
+    {loading ? <p role="status" className="text-sm">Loading history…</p> : before && <button type="button"
+      className="min-h-11 rounded-xl border border-[#dce5dc] px-3 text-sm font-semibold" onClick={() => setPage(before)}>Load earlier dates</button>}
+  </div>;
+}

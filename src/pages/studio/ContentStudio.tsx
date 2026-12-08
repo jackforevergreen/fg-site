@@ -9,6 +9,7 @@ import { auth, googleProvider } from "@/lib/firebase";
 import { encodePhoto, getStudio, studioRequest, type Batch, type Page, type Post } from "./api";
 
 import { YoutubeBrowserStatus } from "./YoutubeBrowserStatus";
+import { StudioPostingHistory } from "./StudioPostingHistory";
 import { DailyStudio } from "./DailyStudio";
 import { PostingActivity } from "./PostingActivity";
 import { UpcomingPhotos } from "./UpcomingPhotos";
@@ -603,6 +604,7 @@ function Workspace({ user }: { user: User }) {
 }
 
 export default function ContentStudio() {
+  const [pastDrafts, setPastDrafts] = useState(false);
   const [history, setHistory] = useState(() => new URLSearchParams(window.location.search).has("history"));
   const [session, setSession] = useState<{ user: User | null; admin: boolean } | null>(null);
   useEffect(() => {
@@ -628,8 +630,13 @@ export default function ContentStudio() {
       <DailyStudio key={session.user.uid} user={session.user} />
       <details open={history} onToggle={event => setHistory(event.currentTarget.open)}
         className="mt-6 rounded-2xl border border-[#dce5dc] bg-white p-4">
-        <summary className="cursor-pointer font-semibold">Posting history and past drafts</summary>
-        {history && <Workspace key={session.user.uid} user={session.user} />}
+        <summary className="cursor-pointer font-semibold">Posting history</summary>
+        {history && <StudioPostingHistory user={session.user} />}
+      </details>
+      <details onToggle={event => setPastDrafts(event.currentTarget.open)}
+        className="mt-3 rounded-2xl border border-[#dce5dc] bg-white p-4">
+        <summary className="cursor-pointer font-semibold">Past drafts</summary>
+        {pastDrafts && <Workspace key={session.user.uid} user={session.user} />}
       </details>
     </main>
   </div>;
