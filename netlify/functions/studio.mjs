@@ -403,7 +403,7 @@ async function postOnceStep(step, operation) {
   }
 }
 
-async function publishPlatform(db, bucket, input) {
+async function publishPlatform(db, bucket, input, uploads = new Map()) {
   ensure(input.refresh || livePublishing(), 403, 'Live publishing is disabled.');
   ensure(input.platform !== youtube, 400, 'Use Post now for YouTube Community.');
   ensure(input.refresh || supportedDestination(input.platform), 400, 'This publishing destination is no longer supported.');
@@ -430,9 +430,22 @@ async function publishPlatform(db, bucket, input) {
   if (terminal.has(delivery.state) && !(input.refresh && delivery.state === 'published' && !delivery.url)) return;
   try {
     if (!delivery.remoteId && !delivery.mediaUrl && !delivery.mediaUrls) {
-      const mediaUrls = await Promise.all(publicationSlides(post, input.platform).map(async image => {
-        const [bytes] = await postOnceStep('Read photo from storage', () => bucket.file(image.path).download());
-        return postOnceStep('Upload photo to PostOnce', () => uploadMedia(image, bytes));
+      for (const [name, previous] of Object.entries(post.publications)) {
+        if (name === youtube) continue;
+        const images = publicationSlides(post, name);
+        const urls = previous.mediaUrls ?? (previous.mediaUrl ? [previous.mediaUrl] : []);
+        if (urls.length !== images.length) continue;
+        images.forEach((image, index) => {
+          if (urls[index] && !uploads.has(image.path)) uploads.set(image.path, Promise.resolve(urls[index]));
+        });
+      }
+      const mediaUrls = await Promise.all(publicationSlides(post, input.platform).map(image => {
+        if (!uploads.has(image.path)) {
+          const upload = postOnceStep('Read photo from storage', () => bucket.file(image.path).download())
+            .then(([bytes]) => postOnceStep('Upload photo to PostOnce', () => uploadMedia(image, bytes)));
+          uploads.set(image.path, upload);
+        }
+        return uploads.get(image.path);
       }));
       delivery = await db.runTransaction(async tx => {
         const saved = data(await tx.get(ref)).publications[input.platform];
@@ -520,7 +533,8 @@ function reserveDelivery(db, tx, ref, post, plan, accounts, uid) {
 }
 
 async function sendReserved(db, bucket, input, plan) {
-  const deliveries = await Promise.allSettled(plan.send.map(name => publishPlatform(db, bucket, { ...input, platform: name })));
+  const uploads = new Map();
+  const deliveries = await Promise.allSettled(plan.send.map(name => publishPlatform(db, bucket, { ...input, platform: name }, uploads)));
   return plan.send.filter((_, index) => deliveries[index].status === 'rejected');
 }
 
