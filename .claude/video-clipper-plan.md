@@ -28,11 +28,14 @@ So the tool is an **AI editor that builds several new vertical edits from one lo
 
 ### Inputs we'd add to the folder
 
-- **Timeline export of the long** (FCPXML / XML / EDL from the editing app). Tells the tool exactly which clip, and which part of it, sits under each line. Biggest single help.
-- **The voiceover as its own file** (no music), so it can be cut into new orders cleanly.
+- ~~Timeline export~~ Not available: the long is an MP4; use frame matching instead.
+- **New narration for each short** as its own clean file (no music), after its script is approved.
 - Script as before, with sources for facts and prices.
 
-Open: does each short reuse the long's voiceover, or get new narration (re-recorded, or AI voice)? Which editing app is the long made in?
+### Decided 2026-12-08
+
+- **Shorts get new narration**, not the long's voiceover. So step 2 becomes: the AI **writes a short script** for each short (from the long's script and transcript), Jack approves/edits it, then the narration is recorded and dropped in the folder (`shorts/<n>/narration.wav`). The tool transcribes it with word timings and edits the clips to it. Open: who voices it (Jack records, or an AI voice of Jack).
+- **The long arrives as an MP4 only** (no timeline export). The tool recovers "which raw clip, and which part of it, is at each moment of the long" by matching the MP4's frames against the raw clips (scene detection on the MP4, then feature matching per shot, as the bot did with ORB for Canal Street). Combined with the long's transcript, that gives each script line → clips used. This runs once per long on the Mac mini.
 
 ## Update 2026-12-08: Mac mini worker + Drive folder inputs
 
