@@ -81,14 +81,14 @@ function FolderCard({ user, post, day, visible, reload, report }: {
   }, [caption, visible]);
 
   useEffect(() => {
-    if (locked || busy || saveFailed || !dirty || slideDirty || !caption.trim() || !selected.length) return;
+    if (locked || busy || editing || saveFailed || !dirty || slideDirty || !caption.trim() || !selected.length) return;
     const timer = setTimeout(() => {
       setBusy(true);
       void mutate("save", { caption, hashtags: tagsOf(tags), platforms: selected })
         .catch(error => { setSaveFailed(true); report(failure(error)); }).finally(() => setBusy(false));
     }, 850);
     return () => clearTimeout(timer);
-  }, [busy, caption, dirty, locked, mutate, report, saveFailed, selected, slideDirty, tags]);
+  }, [busy, caption, dirty, editing, locked, mutate, report, saveFailed, selected, slideDirty, tags]);
 
   async function act(operation: string, fields: object = {}) {
     setBusy(true);
@@ -96,6 +96,21 @@ function FolderCard({ user, post, day, visible, reload, report }: {
     try { await mutate(operation, fields); }
     catch (error) { report(failure(error)); }
     finally { setBusy(false); }
+  }
+
+  async function saveDraft() {
+    setBusy(true);
+    report("");
+    try {
+      await mutate("save", payload);
+      setSaveFailed(false);
+      report("Draft saved.");
+    } catch (error) {
+      setSaveFailed(true);
+      report(failure(error));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function rewrite() {
@@ -142,6 +157,7 @@ function FolderCard({ user, post, day, visible, reload, report }: {
         save={async file => {
           await mutate("crop-slide", { slide: shown, image: await encodePhoto(file) });
           setEditing(false);
+          report("Photo saved to the draft.");
         }}
         restore={async () => { await mutate("restore-slide", { slide: shown }); setEditing(false); }} />}
     {post.slideCount > 1 && <div className={panel}>
@@ -234,6 +250,9 @@ function FolderCard({ user, post, day, visible, reload, report }: {
           finally { setBusy(false); }
         }}>Check status</button>}
     </li>)}</ul> : <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={button}
+        disabled={busy || editing || !dirty || !caption.trim() || !selected.length}
+        onClick={() => void saveDraft()}>Save draft</button>
       {post.state !== "approved" && <button className={primary}
         disabled={busy || dirty || slideDirty || !selected.length || unavailable || oversize.length > 0 || Boolean(post.pending) || (flags.length > 0 && !checked)}
         onClick={() => void act("approve", { ...payload, warningsChecked: checked })}>Approve</button>}
