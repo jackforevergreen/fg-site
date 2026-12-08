@@ -5,7 +5,7 @@ import { getStudio, studioRequest } from "./api";
 const platforms = { instagram: "Instagram", facebook: "Facebook", threads: "Threads", x: "X", tiktok: "TikTok", "youtube-community": "YouTube" };
 const labels: Record<string, string> = { published: "Published", "browser-queued": "Queued for Dot", "browser-claimed": "Claimed by Dot",
   pending: "Pending", "needs-attention": "Send unconfirmed", sending: "Sending", processing: "Processing", failed: "Failed", "manual-ready": "Ready", skipped: "Skipped" };
-type Delivery = { state: string; url?: string; refreshable?: boolean; diagnostic?: string | null };
+type Delivery = { state: string; url?: string; refreshable?: boolean; resumable?: boolean; diagnostic?: string | null };
 type Row = {
   id: string; version: number; day: string; number: number | null; order: number; caption: string; platforms: string[];
   statuses: Record<string, Delivery>;
@@ -37,11 +37,12 @@ export function StudioPostingHistory({ user }: { user: User }) {
   const [checking, setChecking] = useState("");
   const [statusError, setStatusError] = useState("");
 
-  async function checkStatus(post: Row, platform: string) {
+  async function checkStatus(post: Row, platform: string, resume = false) {
+    if (resume && !window.confirm(`Resume the original send to ${platforms[platform as keyof typeof platforms]}? Confirm the post is absent from that account before continuing.`)) return;
     setChecking(`${post.id}:${platform}`);
     setStatusError("");
     try {
-      const response = await studioRequest(user, "publish", {}, { id: post.id, version: post.version, platform, refresh: true });
+      const response = await studioRequest(user, "publish", {}, { id: post.id, version: post.version, platform, refresh: !resume, resume });
       const { delivery }: { delivery: Delivery } = await response.json();
       setRows(previous => previous.map(row => row.id === post.id && row.version === post.version
         ? { ...row, statuses: { ...row.statuses, [platform]: delivery } } : row));
@@ -84,10 +85,10 @@ export function StudioPostingHistory({ user }: { user: User }) {
                     {delivery?.url ? <a href={delivery.url} target="_blank" rel="noreferrer" className="font-semibold text-[#175c3d] underline">{labels[delivery.state] || delivery.state} ↗</a>
                       : delivery ? labels[delivery.state] || delivery.state : post.platforms.includes(name) ? "Not sent" : "—"}
                     {delivery?.diagnostic && <p className="mt-1 max-w-48 text-xs text-[#8c3829]">{delivery.diagnostic}</p>}
-                    {delivery?.refreshable && <button type="button" className="block min-h-11 text-sm font-semibold text-[#175c3d] underline disabled:opacity-50"
-                      aria-label={`Check ${platforms[name as keyof typeof platforms]} status for ${post.number ? `folder ${post.number}` : `photo ${post.order + 1}`}`}
-                      disabled={Boolean(checking)} onClick={() => void checkStatus(post, name)}>
-                      {checking === `${post.id}:${name}` ? "Checking…" : "Check status"}
+                    {(delivery?.refreshable || delivery?.resumable) && <button type="button" className="block min-h-11 text-sm font-semibold text-[#175c3d] underline disabled:opacity-50"
+                      aria-label={`${delivery.resumable ? "Resume send to" : "Check"} ${platforms[name as keyof typeof platforms]} for ${post.number ? `folder ${post.number}` : `photo ${post.order + 1}`}`}
+                      disabled={Boolean(checking)} onClick={() => void checkStatus(post, name, delivery.resumable)}>
+                      {checking === `${post.id}:${name}` ? "Working…" : delivery.resumable ? "Resume send" : "Check status"}
                     </button>}
                   </td>;
                 })}

@@ -377,7 +377,7 @@ async function approveBatch(db, request, uid) {
 }
 
 async function publish(db, bucket, request) {
-  const input = await body(request, checkedPost.extend({ platform, refresh: z.boolean().default(false) }));
+  const input = await body(request, checkedPost.extend({ platform, refresh: z.boolean().default(false), resume: z.boolean().optional() }));
   await publishPlatform(db, bucket, input);
   const post = data(await db.collection('studioPosts').doc(input.id).get());
   return json({ ok: true, delivery: historyDelivery(input.platform, post.publications[input.platform]) });
@@ -415,6 +415,9 @@ async function publishPlatform(db, bucket, input) {
     ensure(!post.supersededBy, 409, 'Use the combined Drive folder draft.');
     ensure(post.platforms.includes(input.platform), 400, 'This platform is not selected for this post.');
     const previous = post.publications[input.platform];
+    if (input.resume && !previous?.remoteId) {
+      ensure(previous?.state === 'sending', 409, 'Only an unconfirmed send can be resumed.');
+    }
     if (previous?.remoteId) return post;
     ensure(!input.refresh, 409, 'This delivery has no PostOnce ID yet.');
     const account = previous?.account ?? accounts[input.platform];
@@ -820,7 +823,8 @@ function historyDelivery(name, delivery) {
     (!terminal.has(delivery.state) || (delivery.state === 'published' && !url));
   const state = name !== youtube && delivery.state === 'sending' && !delivery.remoteId
     ? 'needs-attention' : delivery.state;
-  return { state, url, refreshable, diagnostic: delivery.diagnostic ?? null };
+  const resumable = state === 'needs-attention' && supportedDestination(name) && livePublishing();
+  return { state, url, refreshable, resumable, diagnostic: delivery.diagnostic ?? null };
 }
 
 async function postingHistory(db, params) {
