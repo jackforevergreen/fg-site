@@ -10,6 +10,30 @@ Source of truth for the workflow: the editing bot's write-up, "Shorts Workflow S
 - Output: **vertical 9:16 shorts** (1080x1920, 30 fps, H.264 + AAC).
 - Jack's own description of the workflow: "upload the audio/video, it pulls the clips." The human stays in the loop at a few approval points.
 
+## The real workflow (Jack, 2026-12-08) — this supersedes earlier assumptions
+
+1. The long-form video is edited and finished (by people).
+2. The raw clips used for it are uploaded to its Google Drive folder.
+3. From that, **3–5 shorts** are made. Each short is a **new edit made by the AI from scratch**, reusing the long's raw clips and work — not a cut-down of the long's master.
+
+So the tool is an **AI editor that builds several new vertical edits from one long's materials**, with Jack approving in the website.
+
+### How the tool does it
+
+1. **Index the project (once per long).** The Mac mini transcribes the long's voiceover with word timings and catalogs every raw clip: what's in it (AI vision description), usable stretches, where faces and on-screen text are, shaky or blurry parts. It also maps which clip was used under which line in the long — ideally from the editing app's timeline export (exact, free), otherwise by matching master frames to raw clips (the ORB method from the spec).
+2. **Propose shorts.** An LLM reads the script + transcript and proposes 3–5 shorts: each a standalone 20–45 s story with its own hook, built from selected voiceover lines (can be reordered), plus title/on-screen text ideas. **Jack picks which ones to make and can edit them.**
+3. **Build each edit.** For every line of the short's voiceover the AI picks clips (the long's choice first, alternatives from the clip index), sets cut points on the clip's best moments, picks the 9:16 crop/pan, adds captions, graphics and end card. Output is the edit file.
+4. **Review in the website.** Live preview; swap a clip from suggestions, move a cut, nudge a crop, fix caption text, or ask the AI to redo a part ("make the hook punchier").
+5. **Render on the Mac mini**, QA, contact sheet, write to the Drive `output/` folder, package caption/title/hashtags, send to the post queue.
+
+### Inputs we'd add to the folder
+
+- **Timeline export of the long** (FCPXML / XML / EDL from the editing app). Tells the tool exactly which clip, and which part of it, sits under each line. Biggest single help.
+- **The voiceover as its own file** (no music), so it can be cut into new orders cleanly.
+- Script as before, with sources for facts and prices.
+
+Open: does each short reuse the long's voiceover, or get new narration (re-recorded, or AI voice)? Which editing app is the long made in?
+
 ## Update 2026-12-08: Mac mini worker + Drive folder inputs
 
 - **Worker runs on Jack's Mac mini.** Jack prefers working through the website; the Mac mini does the heavy lifting in the background. It polls the Studio API for jobs (outbound only, token auth like Dot), so no ports are opened on the home network. Apple Silicon handles this well: ffmpeg with hardware encoding, fast local Whisper (whisper.cpp / MLX), PyTorch on the Mac GPU (MPS) for face detection and upscaling.
