@@ -10,6 +10,29 @@ Source of truth for the workflow: the editing bot's write-up, "Shorts Workflow S
 - Output: **vertical 9:16 shorts** (1080x1920, 30 fps, H.264 + AAC).
 - Jack's own description of the workflow: "upload the audio/video, it pulls the clips." The human stays in the loop at a few approval points.
 
+## Update 2026-12-08: Mac mini worker + Drive folder inputs
+
+- **Worker runs on Jack's Mac mini.** Jack prefers working through the website; the Mac mini does the heavy lifting in the background. It polls the Studio API for jobs (outbound only, token auth like Dot), so no ports are opened on the home network. Apple Silicon handles this well: ffmpeg with hardware encoding, fast local Whisper (whisper.cpp / MLX), PyTorch on the Mac GPU (MPS) for face detection and upscaling.
+- **Inputs stay in Google Drive.** Google Drive for Desktop on the Mac mini syncs the shorts folders, so the worker reads clips straight off disk (no uploads of big files through the website) and writes results back into the same folder. The website lists folders through the existing Drive integration (`netlify/studio/folders.mjs`).
+- **Browser previews need proxies.** iPhone HEVC `.MOV` files don't play in every browser, so the worker makes small 720p H.264 preview copies and uploads those to the Studio bucket for the editor.
+- Caveat: when the Mac mini is off or asleep, jobs wait. It should be set to never sleep and to restart after a power cut.
+
+### Standard folder per video (proposed)
+
+```
+FG Shorts/
+  2026-12 Canal Street/
+    script            Google Doc: final script; facts and prices with their source
+    audio/            the voiceover (WAV, 48 kHz) — one file
+    clips/            original camera clips, as shot (don't re-export)
+    master/           (optional) the finished long-form export, if there is one
+    assets/           (optional) graphics, thumbnail, photos for cards
+    brief             (optional) Google Doc: which shorts to make, hook ideas, notes
+    output/           written by the tool: previews, drafts, contact sheets, finals, caption.txt
+```
+
+Open: is `audio/` the voiceover only or the final mix with music? Is there usually a finished long-form edit (the Canal Street short was cut from one), or does the short get assembled from raw clips over the voiceover? The second means the tool must also match clips to lines of the script (b-roll assignment).
+
 ## What the Canal Street build actually did (summary of the spec)
 
 | Step | What happened | Manual or scripted |
@@ -88,9 +111,9 @@ Uploads go straight from the browser to the Studio bucket with a short-lived sig
 
 ## Open questions
 
-- **Where does the worker run?** Options: the editing bot's existing machine (already has the scripts, models and fonts), or a Google Cloud Run job with a GPU (the project is already on Google Cloud via Firebase). Suggest starting on the bot's machine, then moving.
+- ~~Where does the worker run?~~ Decided: Jack's Mac mini.
 - **Where is the fg-pipeline code?** Is it in a Git repo we can use, or only on the bot's machine?
-- **Masters:** upload to the Studio bucket, or keep them in Google Drive and have the worker read from there?
+- ~~Masters~~ Decided: stay in Google Drive, synced to the Mac mini.
 - **One short per video, or several?** The Canal Street short was a teaser of the intro, ending on "Watch the full video on our channel".
 - **Loudness target** (e.g. −14 LUFS, common for social), or leave as-is.
 - **Do brand/price cards recur** across videos, or was that Canal Street only? That decides whether the card template is phase 4 or later.
