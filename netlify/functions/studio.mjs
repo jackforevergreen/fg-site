@@ -23,7 +23,7 @@ const youtube = 'youtube-community';
 const youtubeReady = () => process.env.STUDIO_YOUTUBE_WORKER_TOKEN?.length >= 32 &&
   process.env.STUDIO_YOUTUBE_WORKER_TOKEN !== process.env.STUDIO_DOT_TOKEN &&
   /^@[a-zA-Z0-9_.-]{3,30}$/.test(process.env.STUDIO_YOUTUBE_CHANNEL_HANDLE ?? '');
-const youtubeCarousels = () => process.env.STUDIO_YOUTUBE_CAROUSELS === 'true';
+const youtubeCarousels = () => process.env.STUDIO_YOUTUBE_CAROUSELS !== 'false';
 const livePublishing = () => process.env.STUDIO_LIVE_PUBLISHING === 'true';
 const fingerprintFor = post => hash(post.image.path, post.caption, [...new Set(post.hashtags)].sort());
 const supportedDestination = value => destination.safeParse(value).success;

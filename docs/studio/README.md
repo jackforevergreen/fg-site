@@ -107,6 +107,6 @@ The daily view starts at folder 1178 by default. Choose a different starting num
 
 The server uses a Google service account with read access to the source folder and the Drive API enabled. Set `STUDIO_DRIVE_SERVICE_ACCOUNT` if using a dedicated Drive reader. Otherwise Studio uses the existing Firebase service account. Caption preparation uses `STUDIO_OPENAI_API_KEY`. Keep both values in server-side environment variables.
 
-Single-photo YouTube jobs use the existing Dot worker. Carousel jobs require an updated worker that reads the claim's `imageCount` and requests each zero-based `slide` index from `youtube-image` before publishing once. Enable `STUDIO_YOUTUBE_CAROUSELS` only after that worker has been tested without publishing. The browser can attach up to ten photos. X receives up to four separately ordered photos. The other limits follow PostOnce's posting API.
+Single-photo YouTube jobs use the existing Dot worker. For carousel jobs, Dot reads the claim's `imageCount` and requests each zero-based `slide` index from `youtube-image` before publishing once. Set `STUDIO_YOUTUBE_CAROUSELS=false` to disable carousel dispatch while keeping single-photo dispatch available. The browser can attach up to ten photos. X receives up to four separately ordered photos. The other limits follow PostOnce's posting API.
 
 Run the folder regression checks with `node --test tests/studio-folders.test.mjs`. The Firebase emulator workflow also tests a two-image folder 1176 import with mocked Drive and caption services and publishing disabled.
