@@ -6,7 +6,18 @@ Status: **planning only**. Nothing in this file is implemented. Decisions so far
 - Output for v1: **vertical shorts (9:16)** for TikTok, Instagram Reels and YouTube Shorts.
 - The user's **editing bot** is a separate GPT/assistant (not Dot). Its steps are still to be collected; see "Questions for the editing bot" below. Its answers should be folded into the step details before building.
 
-## The pipeline
+## Simplified workflow (Jack, latest)
+
+The real workflow is: **upload an audio file → the tool pulls the clips.** So v1 is:
+
+1. Upload audio (optionally a script).
+2. Transcribe with word timestamps.
+3. AI picks the best clips from the transcript; Jack approves or adjusts start/end on the transcript.
+4. Export each approved clip as an audio file plus its transcript text (and an SRT caption file).
+
+Cropping, burned-in captions and visual edits (steps 3–5 below) become a later phase, needed only if clips are turned into vertical videos (e.g. an audiogram: waveform + captions on a branded 9:16 background). Audio-only v1 removes the render-server question: cutting audio is light enough to do in the browser.
+
+## The full pipeline (later phases)
 
 One long video goes in, several finished vertical clips come out. Every step saves its result, so a person can stop, check, and correct before the next step runs.
 
@@ -59,6 +70,10 @@ One long video goes in, several finished vertical clips come out. Every step sav
 - Finished clip goes to `studio/clips/{clipId}/final.mp4`, then into the existing review → approve → post flow as a video post. (Check that PostOnce and each platform route in `studio.mjs` accept video; today the model only allows images.)
 
 ## Suggested build order
+
+For the audio-only v1: upload → transcript → clip picks → audio + text export (items 1–2 below plus export).
+
+Full order:
 
 1. Upload + transcription + transcript viewer (useful on its own: searchable transcripts).
 2. Clip suggestions + approve/adjust on the transcript.
