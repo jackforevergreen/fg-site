@@ -379,7 +379,8 @@ async function approveBatch(db, request, uid) {
 async function publish(db, bucket, request) {
   const input = await body(request, checkedPost.extend({ platform, refresh: z.boolean().default(false) }));
   await publishPlatform(db, bucket, input);
-  return json({ ok: true });
+  const post = data(await db.collection('studioPosts').doc(input.id).get());
+  return json({ ok: true, delivery: historyDelivery(input.platform, post.publications[input.platform]) });
 }
 
 function publicationUrl(value) {
@@ -389,6 +390,16 @@ function publicationUrl(value) {
     return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
   } catch {
     return null;
+  }
+}
+
+async function postOnceStep(step, operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    const reason = error instanceof StudioError ? error.message
+      : ['TimeoutError', 'AbortError'].includes(error?.name) ? 'The request timed out.' : 'The request failed.';
+    throw new StudioError(502, `${step} failed. ${reason}`);
   }
 }
 
@@ -414,41 +425,60 @@ async function publishPlatform(db, bucket, input) {
   });
   let delivery = post.publications[input.platform];
   if (terminal.has(delivery.state) && !(input.refresh && delivery.state === 'published' && !delivery.url)) return;
-  if (!delivery.remoteId && !delivery.mediaUrl && !delivery.mediaUrls) {
-    const mediaUrls = await Promise.all(publicationSlides(post, input.platform).map(async image => {
-      const [bytes] = await bucket.file(image.path).download();
-      return uploadMedia(image, bytes);
-    }));
-    delivery = await db.runTransaction(async tx => {
-      const saved = data(await tx.get(ref)).publications[input.platform];
-      if (saved.mediaUrl || saved.mediaUrls) return saved;
-      const update = { ...saved, mediaUrls };
-      tx.update(ref, new FieldPath('publications', input.platform), update);
-      return update;
+  try {
+    if (!delivery.remoteId && !delivery.mediaUrl && !delivery.mediaUrls) {
+      const mediaUrls = await Promise.all(publicationSlides(post, input.platform).map(async image => {
+        const [bytes] = await postOnceStep('Read photo from storage', () => bucket.file(image.path).download());
+        return postOnceStep('Upload photo to PostOnce', () => uploadMedia(image, bytes));
+      }));
+      delivery = await db.runTransaction(async tx => {
+        const saved = data(await tx.get(ref)).publications[input.platform];
+        if (saved.mediaUrl || saved.mediaUrls) return saved;
+        const update = { ...saved, mediaUrls };
+        tx.update(ref, new FieldPath('publications', input.platform), update);
+        return update;
+      });
+    }
+    const content = [post.caption, post.hashtags.join(' ')].filter(Boolean).join('\n\n');
+    const key = hash('studio-post', input.id, input.version, input.platform);
+    const remote = await postOnceStep(delivery.remoteId ? 'Check PostOnce status' : 'Create PostOnce post', async () => {
+      const result = delivery.remoteId ? await getPost(delivery.remoteId) : await createPost(key, delivery.account, content, delivery.mediaUrls ?? delivery.mediaUrl);
+      ensure(typeof result?.id === 'string' && result.id, 502, 'PostOnce returned no delivery identifier.');
+      return result;
     });
-  }
-  const content = [post.caption, post.hashtags.join(' ')].filter(Boolean).join('\n\n');
-  const key = hash('studio-post', input.id, input.version, input.platform);
-  const remote = delivery.remoteId ? await getPost(delivery.remoteId) : await createPost(key, delivery.account, content, delivery.mediaUrls ?? delivery.mediaUrl);
-  ensure(typeof remote?.id === 'string' && remote.id, 502, 'PostOnce returned no delivery identifier.');
-  const target = remote.targets?.find(target => target.account_id === delivery.account);
-  const url = target?.status === 'published' ? publicationUrl(target.platform_post_url) : null;
-  await db.runTransaction(async tx => {
-    const current = data(await tx.get(ref));
-    const saved = current.publications[input.platform];
-    if (terminal.has(saved.state)) {
-      if (saved.state === 'published' && !saved.url && url && saved.remoteId === remote.id) {
-        tx.update(ref, new FieldPath('publications', input.platform), { ...saved, url });
+    const target = remote.targets?.find(target => target.account_id === delivery.account);
+    const url = target?.status === 'published' ? publicationUrl(target.platform_post_url) : null;
+    await db.runTransaction(async tx => {
+      const current = data(await tx.get(ref));
+      const saved = current.publications[input.platform];
+      if (terminal.has(saved.state)) {
+        if (saved.state === 'published' && !saved.url && url && saved.remoteId === remote.id) {
+          tx.update(ref, new FieldPath('publications', input.platform), { ...saved, url, diagnostic: null });
+        }
+        return;
       }
-      return;
-    }
-    tx.update(ref, new FieldPath('publications', input.platform), {
-      ...saved, state: target?.status ?? 'processing', remoteId: remote.id, ...(url && { url }),
+      tx.update(ref, new FieldPath('publications', input.platform), {
+        ...saved, diagnostic: null, state: target?.status ?? 'processing', remoteId: remote.id, ...(url && { url }),
+      });
+      if (target?.status === 'published' && !current.firstPublishedDay) {
+        tx.update(ref, { firstPublishedDay: firstPublication(current) });
+      }
     });
-    if (target?.status === 'published' && !current.firstPublishedDay) {
-      tx.update(ref, { firstPublishedDay: firstPublication(current) });
+  } catch (error) {
+    const diagnostic = error instanceof StudioError ? error.message : 'Studio could not save the delivery status.';
+    try {
+      await db.runTransaction(async tx => {
+        const current = data(await tx.get(ref));
+        const saved = current.publications[input.platform];
+        if (current.version !== input.version || !saved || terminal.has(saved.state) ||
+          saved.remoteId !== delivery.remoteId || Boolean(saved.mediaUrls) !== Boolean(delivery.mediaUrls)) return;
+        tx.update(ref, new FieldPath('publications', input.platform), { ...saved, diagnostic });
+      });
+    } catch {
+      console.error('Studio could not record a delivery diagnostic', { platform: input.platform });
     }
-  });
+    throw error;
+  }
 }
 
 function publishingPlan(post, accounts, requireYoutube = false) {
@@ -784,6 +814,15 @@ async function publishDay(db, bucket, request, uid) {
   return json({ failed: failed.flat() });
 }
 
+function historyDelivery(name, delivery) {
+  const url = publicationUrl(delivery.url);
+  const refreshable = name !== youtube && Boolean(delivery.remoteId) &&
+    (!terminal.has(delivery.state) || (delivery.state === 'published' && !url));
+  const state = name !== youtube && delivery.state === 'sending' && !delivery.remoteId
+    ? 'needs-attention' : delivery.state;
+  return { state, url, refreshable, diagnostic: delivery.diagnostic ?? null };
+}
+
 async function postingHistory(db, params) {
   const before = params.get('before') ?? studioDay();
   const last = new Date(`${before}T00:00:00Z`);
@@ -796,10 +835,10 @@ async function postingHistory(db, params) {
     const post = doc.data();
     const day = post.dispatchDay ?? post.firstPublishedDay;
     if (day < first || day > before) return [];
-    return [{ id: doc.id, day, number: post.folderNumber ?? null, order: post.order, caption: post.caption,
+    return [{ id: doc.id, version: post.version, day, number: post.folderNumber ?? null, order: post.order, caption: post.caption,
       platforms: post.platforms,
       statuses: Object.fromEntries(Object.entries(post.publications ?? {}).map(([name, delivery]) =>
-        [name, { state: delivery.state, url: publicationUrl(delivery.url) }])) }];
+        [name, historyDelivery(name, delivery)])) }];
   }).sort((a, b) => b.day.localeCompare(a.day) || (a.number ?? a.order) - (b.number ?? b.order));
   return json({ items, before: new Date(last.getTime() - 30 * 86400000).toISOString().slice(0, 10) });
 }

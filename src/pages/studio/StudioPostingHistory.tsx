@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import type { User } from "firebase/auth";
-import { getStudio } from "./api";
+import { getStudio, studioRequest } from "./api";
 
 const platforms = { instagram: "Instagram", facebook: "Facebook", threads: "Threads", x: "X", tiktok: "TikTok", "youtube-community": "YouTube" };
 const labels: Record<string, string> = { published: "Published", "browser-queued": "Queued for Dot", "browser-claimed": "Claimed by Dot",
-  pending: "Pending", sending: "Sending", processing: "Processing", failed: "Failed", "manual-ready": "Ready", skipped: "Skipped" };
+  pending: "Pending", "needs-attention": "Send unconfirmed", sending: "Sending", processing: "Processing", failed: "Failed", "manual-ready": "Ready", skipped: "Skipped" };
+type Delivery = { state: string; url?: string; refreshable?: boolean; diagnostic?: string | null };
 type Row = {
-  id: string; day: string; number: number | null; order: number; caption: string; platforms: string[];
-  statuses: Record<string, { state: string; url?: string }>;
+  id: string; version: number; day: string; number: number | null; order: number; caption: string; platforms: string[];
+  statuses: Record<string, Delivery>;
 };
 type HistoryPage = { items: Row[]; before: string };
 const dateLabel = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
@@ -33,6 +34,24 @@ export function StudioPostingHistory({ user }: { user: User }) {
     return () => controller.abort();
   }, [user, page]);
 
+  const [checking, setChecking] = useState("");
+  const [statusError, setStatusError] = useState("");
+
+  async function checkStatus(post: Row, platform: string) {
+    setChecking(`${post.id}:${platform}`);
+    setStatusError("");
+    try {
+      const response = await studioRequest(user, "publish", {}, { id: post.id, version: post.version, platform, refresh: true });
+      const { delivery }: { delivery: Delivery } = await response.json();
+      setRows(previous => previous.map(row => row.id === post.id && row.version === post.version
+        ? { ...row, statuses: { ...row.statuses, [platform]: delivery } } : row));
+    } catch (failure) {
+      setStatusError(failure instanceof Error ? failure.message : "Could not check PostOnce.");
+    } finally {
+      setChecking("");
+    }
+  }
+
   const groups = new Map<string, Row[]>();
   for (const row of rows) {
     const group = groups.get(row.day) ?? [];
@@ -40,6 +59,7 @@ export function StudioPostingHistory({ user }: { user: User }) {
     groups.set(row.day, group);
   }
   return <div className="mt-4 space-y-3">
+    {statusError && <p role="alert" className="text-sm text-[#8c3829]">{statusError}</p>}
     {error && <p role="alert" className="text-sm text-[#8c3829]">{error}</p>}
     {!rows.length && !loading && !error && <p className="text-sm">No posts found in the loaded dates.</p>}
     <div className="max-h-[65vh] space-y-4 overflow-y-auto">
@@ -63,6 +83,12 @@ export function StudioPostingHistory({ user }: { user: User }) {
                   return <td className="px-3 py-3 align-top" key={name}>
                     {delivery?.url ? <a href={delivery.url} target="_blank" rel="noreferrer" className="font-semibold text-[#175c3d] underline">{labels[delivery.state] || delivery.state} ↗</a>
                       : delivery ? labels[delivery.state] || delivery.state : post.platforms.includes(name) ? "Not sent" : "—"}
+                    {delivery?.diagnostic && <p className="mt-1 max-w-48 text-xs text-[#8c3829]">{delivery.diagnostic}</p>}
+                    {delivery?.refreshable && <button type="button" className="block min-h-11 text-sm font-semibold text-[#175c3d] underline disabled:opacity-50"
+                      aria-label={`Check ${platforms[name as keyof typeof platforms]} status for ${post.number ? `folder ${post.number}` : `photo ${post.order + 1}`}`}
+                      disabled={Boolean(checking)} onClick={() => void checkStatus(post, name)}>
+                      {checking === `${post.id}:${name}` ? "Checking…" : "Check status"}
+                    </button>}
                   </td>;
                 })}
               </tr>)}
