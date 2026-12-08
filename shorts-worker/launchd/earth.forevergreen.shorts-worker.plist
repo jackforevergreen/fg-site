@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Starts the shorts worker at login and restarts it if it stops. Replace USERNAME with the Mac mini's
+     account name, copy to ~/Library/LaunchAgents/, then: launchctl load ~/Library/LaunchAgents/earth.forevergreen.shorts-worker.plist
+     Secrets stay in ~/.config/fgshorts/env (chmod 600), not in this file. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>earth.forevergreen.shorts-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/USERNAME/fg-site/shorts-worker/.venv/bin/python</string>
+    <string>-m</string>
+    <string>fgshorts</string>
+    <string>run</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/USERNAME/fg-site/shorts-worker</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/USERNAME/Library/Logs/fgshorts.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/USERNAME/Library/Logs/fgshorts.log</string>
+</dict>
+</plist>

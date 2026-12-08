@@ -10,6 +10,7 @@ import {
 } from '../studio/model.mjs';
 import { driveClient, folderNumber, folderQueue, mediaLimits, orderSlides, publicationSlides, slidesFor } from '../studio/folders.mjs';
 import { createPost, getPost, listAccounts, uploadMedia } from '../studio/postonce.mjs';
+import { shortsActions } from '../studio/shorts.mjs';
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 const json = (data, status = 200) => Response.json(data, { status, headers });
@@ -898,6 +899,13 @@ const dotActions = {
   },
 };
 
+const shorts = shortsActions({ body, data, json, driveClient });
+Object.assign(adminActions, shorts.admin);
+const shortsReady = () => {
+  const token = process.env.STUDIO_SHORTS_WORKER_TOKEN;
+  return token?.length >= 32 && token !== process.env.STUDIO_DOT_TOKEN && token !== process.env.STUDIO_YOUTUBE_WORKER_TOKEN;
+};
+
 export default async function handler(request) {
   try {
     const url = new URL(request.url);
@@ -908,14 +916,19 @@ export default async function handler(request) {
     const preview = process.env.CONTEXT === 'deploy-preview' || /^deploy-preview-\d+--.+\.netlify\.app$/.test(url.hostname);
     const dot = Object.hasOwn(dotActions, key);
     const worker = Object.hasOwn(workerActions, key);
-    ensure(dot || worker || Object.hasOwn(adminActions, key), 404, 'Studio endpoint not found.');
+    const shortsWorker = Object.hasOwn(shorts.worker, key);
+    ensure(dot || worker || shortsWorker || Object.hasOwn(adminActions, key), 404, 'Studio endpoint not found.');
     if (dot) authorizeService(request, process.env.STUDIO_DOT_TOKEN, 'Dot');
+    if (shortsWorker) {
+      ensure(shortsReady(), 503, 'The shorts worker token is missing, too short, or shared with another Studio service.');
+      authorizeService(request, process.env.STUDIO_SHORTS_WORKER_TOKEN, 'Shorts worker');
+    }
     if (worker) {
       ensure(youtubeReady(), 503, 'YouTube browser publishing is not configured.');
       authorizeService(request, process.env.STUDIO_YOUTUBE_WORKER_TOKEN, 'YouTube worker');
     }
     const app = initialize();
-    const uid = dot ? 'dot' : worker ? 'youtube-worker' : await authorizeAdmin(request, app);
+    const uid = dot ? 'dot' : worker ? 'youtube-worker' : shortsWorker ? 'shorts-worker' : await authorizeAdmin(request, app);
     if (preview && request.method === 'POST') {
       ensure(!['publish-day', 'publish-now', 'publish-next', 'youtube-claim', 'youtube-complete'].includes(action),
         403, 'Live publishing is disabled on Deploy Previews.');
@@ -924,7 +937,7 @@ export default async function handler(request) {
         ensure(input?.refresh === true, 403, 'Live publishing is disabled on Deploy Previews.');
       }
     }
-    const run = dot ? dotActions[key] : worker ? workerActions[key] : adminActions[key];
+    const run = dot ? dotActions[key] : worker ? workerActions[key] : shortsWorker ? shorts.worker[key] : adminActions[key];
     return await run({ request, params, uid, preview, db: getFirestore(app), bucket: getStorage(app).bucket() });
   } catch (error) {
     if (error instanceof StudioError) return json({ error: error.message }, error.status);

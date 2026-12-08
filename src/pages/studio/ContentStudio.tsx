@@ -10,6 +10,7 @@ import { encodePhoto, getStudio, studioRequest, type Batch, type Page, type Post
 
 import { YoutubeBrowserStatus } from "./YoutubeBrowserStatus";
 import { DailyStudio } from "./DailyStudio";
+import { ShortsStudio } from "./ShortsStudio";
 import { PostingActivity } from "./PostingActivity";
 import { UpcomingPhotos } from "./UpcomingPhotos";
 import { CropPhoto } from "./CropPhoto";
@@ -604,6 +605,14 @@ function Workspace({ user }: { user: User }) {
 
 export default function ContentStudio() {
   const [history, setHistory] = useState(() => new URLSearchParams(window.location.search).has("history"));
+  const [tab, setTab] = useState<"posts" | "shorts">(() => new URLSearchParams(window.location.search).get("tab") === "shorts" ? "shorts" : "posts");
+  function switchTab(next: "posts" | "shorts") {
+    setTab(next);
+    const url = new URL(window.location.href);
+    if (next === "shorts") url.searchParams.set("tab", "shorts");
+    else { url.searchParams.delete("tab"); url.searchParams.delete("video"); }
+    window.history.replaceState(null, "", url);
+  }
   const [session, setSession] = useState<{ user: User | null; admin: boolean } | null>(null);
   useEffect(() => {
     let generation = 0;
@@ -621,16 +630,22 @@ export default function ContentStudio() {
       <button className={secondary} onClick={() => void signOut(auth)}><LogOut size={16} aria-hidden /> Sign out</button>
     </header>
     <main className="mx-auto max-w-screen-2xl px-4 py-6 sm:px-8">
-      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl font-bold">Content Studio</h1>
-
+        <div role="tablist" aria-label="Studio sections" className="inline-flex rounded-xl border border-[#dce5dc] bg-white p-1">
+          {([["posts", "Daily posts"], ["shorts", "Shorts"]] as const).map(([value, label]) =>
+            <button key={value} role="tab" aria-selected={tab === value} onClick={() => switchTab(value)}
+              className={`min-h-9 rounded-lg px-4 text-sm font-semibold ${tab === value ? "bg-[#175c3d] text-white" : "text-[#214a37] hover:bg-[#f2f6ee]"}`}>{label}</button>)}
+        </div>
       </div>
-      <DailyStudio key={session.user.uid} user={session.user} />
-      <details open={history} onToggle={event => setHistory(event.currentTarget.open)}
-        className="mt-6 rounded-2xl border border-[#dce5dc] bg-white p-4">
-        <summary className="cursor-pointer font-semibold">Posting history and past drafts</summary>
-        {history && <Workspace key={session.user.uid} user={session.user} />}
-      </details>
+      {tab === "shorts" ? <ShortsStudio key={session.user.uid} user={session.user} /> : <>
+        <DailyStudio key={session.user.uid} user={session.user} />
+        <details open={history} onToggle={event => setHistory(event.currentTarget.open)}
+          className="mt-6 rounded-2xl border border-[#dce5dc] bg-white p-4">
+          <summary className="cursor-pointer font-semibold">Posting history and past drafts</summary>
+          {history && <Workspace key={session.user.uid} user={session.user} />}
+        </details>
+      </>}
     </main>
   </div>;
 }

@@ -79,6 +79,16 @@ export async function driveClient() {
       } while (pageToken);
       return files;
     },
+    async text(file, limit = 200_000) {
+      ensure(file.mimeType === 'application/vnd.google-apps.document' || file.mimeType === 'text/plain', 415,
+        'The script must be a Google Doc or a plain text file.');
+      const response = file.mimeType === 'text/plain'
+        ? await request(`files/${encodeURIComponent(file.id)}`, { alt: 'media', supportsAllDrives: true })
+        : await request(`files/${encodeURIComponent(file.id)}/export`, { mimeType: 'text/plain' });
+      const text = (await response.text()).replace(/^﻿/, '').trim();
+      ensure(text.length <= limit, 413, 'The script is too long. Keep it under 200,000 characters.');
+      return text;
+    },
     async photo(file) {
       ensure(mime.safeParse(file.mimeType).success && Number(file.size) > 0 && Number(file.size) <= MAX_IMAGE,
         413, 'A folder image exceeds the 4 MiB limit or uses an unsupported format.');

@@ -1,6 +1,8 @@
 # Shorts Builder — Plan (draft, not built yet)
 
-Status: **planning only**. Nothing here is implemented.
+Status: **phase 1 built** (2026-12-08): Shorts tab, job queue API, Mac mini worker (catalog + script writing), teleprompter. See `docs/studio/shorts.md` and `shorts-worker/README.md`. Not yet tested on real footage or the real Mac mini; first real run will download the Whisper model there.
+
+Next (phase 2): worker picks up `shorts/<n> <title>/narration.wav`, transcribes it, assigns clips per line using `output/catalog.json`, 9:16 crop, captions, render a draft MP4 for review.
 
 Source of truth for the workflow: the editing bot's write-up, "Shorts Workflow Spec: Canal Street hand-built cut" (18-page PDF, shared in chat 2026-12-08). It records how the vertical short "Canal Street intro" (v3) was built by hand from the scripts in the bot's workspace (`/workspace/fg-pipeline/shorts/canal-street-intro/`) and proposes how to automate each step. This plan turns that into something we can build.
 
@@ -34,7 +36,7 @@ So the tool is an **AI editor that builds several new vertical edits from one lo
 
 ### Decided 2026-12-08
 
-- **Shorts get new narration**, not the long's voiceover. So step 2 becomes: the AI **writes a short script** for each short (from the long's script and transcript), Jack approves/edits it, then the narration is recorded and dropped in the folder (`shorts/<n>/narration.wav`). The tool transcribes it with word timings and edits the clips to it. Open: who voices it (Jack records, or an AI voice of Jack).
+- **Shorts get new narration**, not the long's voiceover. So step 2 becomes: the AI **writes a short script** for each short (from the long's script and transcript), Jack approves/edits it, then the narration is recorded and dropped in the folder (`shorts/<n>/narration.wav`). The tool transcribes it with word timings and edits the clips to it. Decided: **Jack records each one** (teleprompter in the Studio).
 - **The long arrives as an MP4 only** (no timeline export). The tool recovers "which raw clip, and which part of it, is at each moment of the long" by matching the MP4's frames against the raw clips (scene detection on the MP4, then feature matching per shot, as the bot did with ORB for Canal Street). Combined with the long's transcript, that gives each script line → clips used. This runs once per long on the Mac mini.
 
 ## Update 2026-12-08: Mac mini worker + Drive folder inputs
