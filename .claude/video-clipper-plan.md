@@ -1,101 +1,97 @@
-# Video Clipper — Plan (draft, not built yet)
+# Shorts Builder — Plan (draft, not built yet)
 
-Status: **planning only**. Nothing in this file is implemented. Decisions so far:
+Status: **planning only**. Nothing here is implemented.
 
-- Lives as a **new tab in Content Studio** (`/admin/content`), reusing its Google sign-in (`studioAdmin` claim), Firebase Storage bucket, Firestore, and the single `netlify/functions/studio.mjs` API.
-- Output for v1: **vertical shorts (9:16)** for TikTok, Instagram Reels and YouTube Shorts.
-- The user's **editing bot** is a separate GPT/assistant (not Dot). Its steps are still to be collected; see "Questions for the editing bot" below. Its answers should be folded into the step details before building.
+Source of truth for the workflow: the editing bot's write-up, "Shorts Workflow Spec: Canal Street hand-built cut" (18-page PDF, shared in chat 2026-12-08). It records how the vertical short "Canal Street intro" (v3) was built by hand from the scripts in the bot's workspace (`/workspace/fg-pipeline/shorts/canal-street-intro/`) and proposes how to automate each step. This plan turns that into something we can build.
 
-## Simplified workflow (Jack, latest)
+## Decisions so far
 
-The real workflow is: **upload an audio file → the tool pulls the clips.** So v1 is:
+- Lives as a **new "Shorts" tab in Content Studio** (`/admin/content`), reusing its Google sign-in (`studioAdmin` claim), Firestore, private Storage bucket and the `netlify/functions/studio.mjs` API.
+- Output: **vertical 9:16 shorts** (1080x1920, 30 fps, H.264 + AAC).
+- Jack's own description of the workflow: "upload the audio/video, it pulls the clips." The human stays in the loop at a few approval points.
 
-1. Upload audio (optionally a script).
-2. Transcribe with word timestamps.
-3. AI picks the best clips from the transcript; Jack approves or adjusts start/end on the transcript.
-4. Export each approved clip as an audio file plus its transcript text (and an SRT caption file).
+## What the Canal Street build actually did (summary of the spec)
 
-Cropping, burned-in captions and visual edits (steps 3–5 below) become a later phase, needed only if clips are turned into vertical videos (e.g. an audiogram: waveform + captions on a branded 9:16 background). Audio-only v1 removes the render-server question: cutting audio is light enough to do in the browser.
+| Step | What happened | Manual or scripted |
+|------|---------------|--------------------|
+| Pick clip | First ~31 s of the long-form intro, hand-set end, 1.0 s audio fade-out, then a 3.8 s end card | Manual |
+| Reframe | Every shot cropped 608x1080 out of 1920x1080, scaled to 1080x1920. Horizontal center `cx` (0–1) hand-picked per shot; a few linear pans; smoothstep-eased pan on the map shot | Values manual, render scripted |
+| Re-source | 3 title shots swapped for cleaner raw phone footage, found by ORB feature matching + homography | Search scripted, choice manual |
+| Upscale | Real-ESRGAN (`realesr-general-x4v3`) on CPU for crop shots; Lanczos + unsharp for the rest. The run was partial (5 + 38 frames silently fell back) | Scripted |
+| Captions | 28 chunks, max 3 words, typed by hand with hand-typed times. Montserrat 800, 92 px (shrinks to fit 1000 px, min 60), white with ~8 px black stroke, drop shadow, 0.12 s pop-in. y = 1280 by default, moved to dodge graphics | Drawing scripted, text + timing manual |
+| Graphics | Map pan, "CANAL STREET" animated title, 3 brand price cards (Rolex/LV/Prada with old → new prices), end card (title + thumbnail + "Watch the full video on our channel" + logo), corner tree watermark; source watermark inpainted | Scripted with hand-set values |
+| Audio | Master audio, trimmed, quarter-sine fade-out, silence under end card. No loudness normalization (measured −17.4 LUFS) | Scripted |
+| Export | libx264 CRF 16, bt709, faststart; extra `.mov` remux because Google Drive wouldn't play the `.mp4` | Scripted + manual remux |
+| QA | Contact sheet per version, single-frame test renders, user feedback (caught "Manhattan" cut off by the crop) | Manual |
+| Package | Post caption, hashtags, YouTube title written in chat; nothing posted | Manual |
 
-## The full pipeline (later phases)
+**Problems the spec flags that the tool must fix:** v3 was rendered partly on top of the v2 encode (not reproducible, double-encoded); hard-coded paths; no single entry point; caption timings typed by hand; brand-card prices with no confirmed source; silent upscale fallbacks; caption text and post copy living only in chat.
 
-One long video goes in, several finished vertical clips come out. Every step saves its result, so a person can stop, check, and correct before the next step runs.
+Still open from Jack's v3 review: merge single-word captions, drop captions over the brand cards, sharpen the map and title shots.
 
-| # | Step | Input | Output | Who does it |
-|---|------|-------|--------|-------------|
-| 1 | Upload + transcribe | Video file, optional script | Transcript with a timestamp for every word | Transcription API |
-| 2 | Pick clips | Transcript | 5–15 candidate clips (start/end, hook, title, score, reason) | LLM proposes, person approves |
-| 3 | Format | Approved clip | 9:16 crop plan (where to frame the speaker over time), trimmed start/end | Auto-suggest, person adjusts |
-| 4 | Captions | Clip's words | Caption lines (2–4 words each), styled | Auto from transcript, person edits text |
-| 5 | Edits + render | All of the above | Finished MP4 + caption file, ready to post | Render step, person reviews |
+## The core idea: one "edit file" per short
 
-### 1. Upload and transcription
+The spec ends with a JSON data contract (section 11). Make that the center of the tool:
 
-- **Upload path.** Netlify functions can't carry video (about 6 MB request limit, short timeouts). The function should hand the browser a short-lived **signed upload URL** for the Studio bucket (`studio/videos/{videoId}/source.mp4`) and the browser uploads straight to Storage. This keeps the current rule that the bucket is never publicly readable.
-- **Audio only for transcription.** Extract audio (mono, 16 kHz) so the file sent for transcription is small.
-- **Provider options** (confirm current limits and pricing before choosing):
-  - OpenAI Whisper API: word timestamps, but a ~25 MB file cap, so long videos need chunking.
-  - AssemblyAI or Deepgram: accept a URL (we pass a short-lived signed URL), no practical size cap, word timestamps, speaker labels, filler-word detection. **Likely the better fit.**
-- **Script upload (optional).** If there's a script, use it to fix the spelling of names and terms in the transcript (e.g. "Forevergreen", project names) and to mark which lines were planned vs ad-libbed. The transcript stays the source of timing.
-- **Stored as:** `studioVideos/{videoId}` (title, duration, status, source path) and the word list in Storage as JSON (too big for one Firestore doc on long videos).
+```json
+{
+  "source": "canal.mov", "start": 0.0, "end": 31.0667, "fps": 30, "out": [1080, 1920],
+  "shots":    [{"in": 272, "out": 356, "src": "canal.mov", "cx0": 0.22, "cx1": 0.22, "ease": "none", "sr": true}],
+  "captions": [{"t0": 0.66, "t1": 1.50, "text": "Canal Street", "y": 1280}],
+  "graphics": [{"type": "title", "t0": 18.03, "t1": 21.1, "text": ["CANAL", "STREET"], "sub": "NYC's Market for Fakes"}],
+  "audio":    {"fade_start": 30.05, "fade_dur": 1.0, "pad_to": 34.867},
+  "endcard":  {"dur": 3.8, "fade_in": 0.4, "cta": "Watch the full video on our channel"}
+}
+```
 
-### 2. Clip selection from the transcript
+- **Automation fills it in** (transcribe, suggest clips, detect shots, suggest crops, chunk captions).
+- **Jack edits it in the Studio** with a live preview. The preview is just the browser playing the source video with the crop, captions and overlays drawn on top, so adjusting it is instant and needs no render.
+- **A render worker turns it into the MP4**, always from the original sources (never from a previous encode).
+- Every version of the edit file is saved, so v1/v2/v3 are reproducible and comparable.
 
-- Send the transcript to an LLM with numbered words or sentences. It returns clips by **word index** (not free-typed timestamps, which drift), plus a hook line, a suggested title/caption, a 1–10 score and why.
-- Rules to give it (to be refined with the editing bot's criteria): 20–60 s length, starts on a strong first sentence, ends on a complete thought, no clip that needs context from earlier in the video, prefer climate facts / Forevergreen projects / calls to action.
-- UI: the transcript on one side, candidate clips highlighted on it, approve / reject / drag the start and end to other words, or select text to make your own clip.
-- **Stored as:** `studioClips/{clipId}` with `videoId`, `startWord`, `endWord`, status (`suggested` → `approved` → `rendered` → `posted`).
+## Architecture
 
-### 3. Formatting and cropping (9:16)
+```
+Studio "Shorts" tab (browser)          Netlify studio function            Render worker (Python + GPU)
+- upload / pick source                 - auth (studioAdmin)               - polls for jobs (token auth,
+- transcript + clip picker     <--->   - Firestore: studioShorts,  <--->    like the Dot / YouTube workers)
+- crop / caption / graphics editor       studioShortVersions, jobs        - WhisperX, PySceneDetect,
+  with live preview                    - signed upload/download URLs        face detect, OCR, Real-ESRGAN,
+- approve render, QA sheet, package    - hands finished short to the        PIL/ffmpeg render, QA checks
+                                         existing post queue              - reads/writes the Studio bucket
+```
 
-- Most source footage is 16:9, so a 9:16 window has to choose what to keep.
-- v1: a **crop position track** — a horizontal position per shot, with keyframes the person can drag on a preview. Default to center.
-- v2: auto-reframe with face/person detection (e.g. MediaPipe in the browser) to suggest keyframes; person still reviews.
-- Also here: trim padding (a few frames before the first word and after the last), optional split-screen or blurred background fill for wide shots.
+Why a worker: the masters are large (Canal Street was 1.74 GB, 7 minutes) and the steps need ffmpeg, OpenCV, PyTorch and fonts. None of that fits in a Netlify function (6 MB requests, short timeouts) or comfortably in the browser. The bot's existing Python scripts are the starting point for the worker; they need to be cleaned up into one entry point that takes an edit file.
 
-### 4. Captions from the transcript
+Uploads go straight from the browser to the Studio bucket with a short-lived signed URL (resumable). The bucket stays private.
 
-- Built directly from the clip's word timings, so no second transcription.
-- Group into short lines (2–4 words, or up to ~1.2 s), highlight the current word (the common "karaoke" short-form style).
-- Editable text that keeps the timing; brand style presets (font, Forevergreen green highlight, position kept clear of the TikTok/Reels UI areas).
-- Export both **burned-in** (in the video) and an **SRT/VTT file** (for platforms that take caption files).
+## Steps, and what the tool does at each
 
-### 5. Edits and render
+1. **Ingest.** Upload the long-form master (or pick it from the existing Drive folder integration), paste or link the script, optionally point to a raw-clips folder, plus title and thumbnail.
+2. **Transcribe + align.** Worker runs WhisperX for word timestamps, then aligns to the script so names are spelled right ("Vuitton", "Manhattan").
+3. **Pick clips.** LLM scores candidate segments of 15–45 s (strong opening line, concrete number, surprising promise) and returns 3 options per short on word boundaries. End snaps to a sentence end + 0.3–0.5 s, and the 1.0 s fade sits inside that. **Jack approves one.**
+4. **Shots + reframing.** PySceneDetect makes the shot list. Per shot, suggest `cx` from face/person detection, and use OCR to make sure on-screen text (like "Manhattan") is fully inside the crop. **Jack drags `cx` (and pan start/end) per shot in the preview.**
+5. **Captions.** Auto-chunk words into 1–3-word chunks (break at punctuation and after prepositions, avoid single-word chunks unless long or emphatic, min ~0.3 s), timed to real word times. Default y = 1280, moved automatically away from graphics. Style is a saved preset (Montserrat 800, 92 px, stroke 8, shadow, 0.12 s pop-in). **Jack edits text inline.**
+6. **Graphics.** Templates with fields: title card, item/price cards, end card (title, thumbnail, CTA, logo), corner watermark. Prices must come from a field with a source note, not free typing.
+7. **Quality (later phase).** Real-ESRGAN on GPU only where the upscale is > 1.5x or the frame is soft; re-source from raw clips by ORB matching when there's a strong match (≥ ~1000 inliers). Fail the job if any frame is missing instead of silently falling back.
+8. **Render.** One from-source render: libx264 preset slow, CRF 15–16, bt709, faststart; also a `.mov` stream-copy remux for Drive; upload with the correct MIME types. Optional loudness normalization (target to decide).
+9. **QA.** Automatic checks (1080x1920, 30 fps, duration, bt709, faststart; caption vs. graphic overlap; partly cut-off text via OCR; caption timing vs. word times, flag > 150 ms drift) plus an auto-built contact sheet. **Jack approves.**
+10. **Package + post.** LLM drafts title, caption and hashtags from the script (hook-first, lowercase casual caption like the Canal Street one). Approved short goes into the existing Studio review → post flow.
 
-- Edits that can come cheaply from the transcript: cut silences and filler words ("um", "uh", "like"), remove a stumbled sentence by deleting its words.
-- Brand extras: intro hook text, logo/watermark, end card, optional music bed with ducking.
-- **Render.** ffmpeg does the actual cut + crop + captions + overlays. Where it runs is the main open decision:
-  - In the browser (ffmpeg.wasm / WebCodecs): nothing to host, but slow and memory-limited on long or 4K sources.
-  - A small render worker (e.g. a Google Cloud Run job, since the project is already on Google Cloud through Firebase) that reads from and writes to the Studio bucket: reliable, handles any size, costs a little to run. **Recommended** once real footage sizes are known.
-- Finished clip goes to `studio/clips/{clipId}/final.mp4`, then into the existing review → approve → post flow as a video post. (Check that PostOnce and each platform route in `studio.mjs` accept video; today the model only allows images.)
+## Build phases
 
-## Suggested build order
+1. **Foundation.** Shorts tab, upload to bucket, worker skeleton + job queue, transcription + script alignment, transcript viewer.
+2. **Pick + caption.** Clip suggestions and approval; auto captions + editor; browser preview with a single fixed center crop.
+3. **Reframe + render.** Shot detection, per-shot crop/pan editor, watermark, end card, audio fade, from-source render, contact sheet. **First real end-to-end short.**
+4. **Graphics + package.** Title and price-card templates, LLM caption/title/hashtags, hand-off to the post queue (Studio posts are image-only today; needs video support).
+5. **Smart extras.** Auto-reframe (face detection + OCR text safety), automated QA checks, Real-ESRGAN on GPU, raw-clip re-sourcing.
 
-For the audio-only v1: upload → transcript → clip picks → audio + text export (items 1–2 below plus export).
+## Open questions
 
-Full order:
-
-1. Upload + transcription + transcript viewer (useful on its own: searchable transcripts).
-2. Clip suggestions + approve/adjust on the transcript.
-3. Captions (editable) with an SRT export.
-4. 9:16 crop with manual keyframes + render → downloadable MP4.
-5. Silence/filler cuts, brand presets, auto-reframe.
-6. Hand finished clips into the posting queue.
-
-## Open questions for Jack
-
-- Typical source: length (5 min? 1 hr?), resolution, camera setup (one speaker facing camera, interviews, screen recordings)?
-- How many clips per video, and how many videos a week?
-- Transcription and render providers and budget (and whether new API keys are OK as Netlify Functions variables).
-- Is the script usually written before filming?
-
-## Questions for the editing bot
-
-Ask the bot to answer each with its exact steps, settings and examples:
-
-1. **Transcription:** Which tool or model does it use? Does it use the script? How does it fix names and terms?
-2. **Clip selection:** What makes a good clip? Target length? How many per video? How does it score or rank them? Any topics or phrases it always looks for or avoids? Can it share its prompt?
-3. **Formatting:** How does it decide the crop/framing? What about two-person or wide shots? Does it add a hook title on screen, a progress bar, an end card?
-4. **Captions:** Words per line, font, size, colors, highlight style, position, emoji, all caps? Does it fix the transcript wording in captions?
-5. **Edits:** Does it cut silences/fillers (and at what threshold)? Jump cuts, zooms, b-roll, music, sound effects? Export settings (resolution, frame rate, bitrate)?
-6. **Hand-off:** What does it output (files, captions, post copy, hashtags), and where does it send them?
+- **Where does the worker run?** Options: the editing bot's existing machine (already has the scripts, models and fonts), or a Google Cloud Run job with a GPU (the project is already on Google Cloud via Firebase). Suggest starting on the bot's machine, then moving.
+- **Where is the fg-pipeline code?** Is it in a Git repo we can use, or only on the bot's machine?
+- **Masters:** upload to the Studio bucket, or keep them in Google Drive and have the worker read from there?
+- **One short per video, or several?** The Canal Street short was a teaser of the intro, ending on "Watch the full video on our channel".
+- **Loudness target** (e.g. −14 LUFS, common for social), or leave as-is.
+- **Do brand/price cards recur** across videos, or was that Canal Street only? That decides whether the card template is phase 4 or later.
+- Answers to the spec's "not confirmed" list, mainly how caption timings were made and where the card prices came from.
