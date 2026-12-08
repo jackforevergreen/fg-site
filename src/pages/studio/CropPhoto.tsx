@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import type { User } from "firebase/auth";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { studioRequest, type Post } from "./api";
-import { cropBounds, renderCrop, type PhotoRectangle } from "./photoCrop";
+import { cropBounds, drawPhotoText, renderCrop, type PhotoRectangle } from "./photoCrop";
 
 const choices = { Original: 0, Custom: 0, "1:1": 1, "4:5": 4 / 5, "3:4": 3 / 4, "9:16": 9 / 16 };
 type Ratio = keyof typeof choices;
@@ -13,6 +13,9 @@ const clamp = (value: number) => Math.max(0, Math.min(1, value));
 export function CropPhoto({ user, post, slide, close, save, restore }: {
   user: User; post: Post; slide?: number; close: () => void; save: (file: File) => Promise<void>; restore: () => Promise<void>;
 }) {
+  const [addingText, setAddingText] = useState(false);
+  const [text, setText] = useState({ value: "", size: 0.055, y: 0.92, color: "#171717" });
+  const textPreview = useRef<HTMLCanvasElement>(null);
   const [source, setSource] = useState<{ url: string; type: string }>();
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [ratio, setRatio] = useState<Ratio>("Original");
@@ -50,6 +53,21 @@ export function CropPhoto({ user, post, slide, close, save, restore }: {
   const horizontal = size.width - bounds.width > 0.01;
   const vertical = size.height - bounds.height > 0.01;
   const wholePhoto = !horizontal && !vertical;
+
+  useEffect(() => {
+    const canvas = textPreview.current;
+    if (!canvas || !bounds.width || !frameBounds.height) return;
+    const scale = 768 / Math.max(frameBounds.width, frameBounds.height);
+    canvas.width = Math.max(1, Math.round(frameBounds.width * scale));
+    canvas.height = Math.max(1, Math.round(frameBounds.height * scale));
+    const context = canvas.getContext("2d");
+    if (context) drawPhotoText(context, {
+      x: (bounds.x - frameBounds.x) * scale,
+      y: (bounds.y - frameBounds.y) * scale,
+      width: bounds.width * scale,
+      height: bounds.height * scale,
+    }, text);
+  }, [bounds.x, bounds.y, bounds.width, bounds.height, frameBounds.x, frameBounds.y, frameBounds.width, frameBounds.height, text]);
 
   function point(event: PointerEvent<HTMLDivElement>) {
     const frame = event.currentTarget.getBoundingClientRect();
@@ -118,7 +136,7 @@ export function CropPhoto({ user, post, slide, close, save, restore }: {
     setError("");
     try {
       if (restoreOriginal) await restore();
-      else if (image.current && source && bounds.width) await save(await renderCrop(image.current, bounds, source.type, covers));
+      else if (image.current && source && bounds.width) await save(await renderCrop(image.current, bounds, source.type, covers, text));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not save the photo edits.");
     } finally {
@@ -129,7 +147,7 @@ export function CropPhoto({ user, post, slide, close, save, restore }: {
   return <Dialog open onOpenChange={open => { if (!open && !busy) close(); }}>
     <DialogContent className="max-h-[95dvh] overflow-y-auto text-[#172f23]">
       <DialogTitle>Edit photo</DialogTitle>
-      <DialogDescription>Choose a crop preset or draw a custom crop. Use White cover to hide an area.</DialogDescription>
+      <DialogDescription>Crop the photo, cover an area in white, or add text.</DialogDescription>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Aspect ratio">
         {(Object.keys(choices) as Ratio[]).map(choice => <button key={choice} type="button" aria-pressed={ratio === choice}
           disabled={busy} className={ratio === choice ? `${action} bg-[#175c3d] text-white` : secondary}
@@ -140,6 +158,8 @@ export function CropPhoto({ user, post, slide, close, save, restore }: {
           aria-pressed={coverMode} disabled={busy || !size.width} onClick={() => setCoverMode(value => !value)}>White cover</button>
         <button type="button" className={secondary} disabled={busy || !covers.length}
           onClick={() => setCovers(previous => previous.slice(0, -1))}>Undo cover</button>
+        <button type="button" className={secondary} aria-expanded={addingText} disabled={busy || !size.width}
+          onClick={() => setAddingText(value => !value)}>{addingText ? "Hide text controls" : "Add text"}</button>
         {freeform && custom && <button type="button" className={secondary} disabled={busy}
           onClick={() => setCustom(undefined)}>Clear crop</button>}
       </div>
@@ -157,6 +177,7 @@ export function CropPhoto({ user, post, slide, close, save, restore }: {
             left: `${-100 * frameBounds.x / frameBounds.width}%`, top: `${-100 * frameBounds.y / frameBounds.height}%`,
           } : { opacity: 0 }} />}
         {covers.map((cover, index) => <div key={index} aria-hidden className="pointer-events-none absolute bg-white" style={overlay(cover)} />)}
+        <canvas ref={textPreview} aria-hidden className="pointer-events-none absolute inset-0 h-full w-full" />
         {cropOutline && <div aria-hidden
           className="pointer-events-none absolute border-2 border-white shadow-[0_0_0_100vmax_rgba(0,0,0,0.45)]"
           style={overlay(cropOutline)} />}
@@ -172,11 +193,27 @@ export function CropPhoto({ user, post, slide, close, save, restore }: {
         <label>Vertical<input type="range" className="block w-full accent-[#175c3d]" min={0} max={1} step={0.01} value={position.y}
           disabled={busy || !vertical} onChange={event => setPosition({ ...position, y: Number(event.target.value) })} /></label>
       </div>}
+      {addingText && <fieldset className="grid gap-3 text-sm" disabled={busy}>
+        <label>Text on photo
+          <textarea className="mt-1 block w-full rounded-lg border border-[#dce5dc] p-2 text-base"
+            rows={2} maxLength={240} value={text.value} onChange={event => setText({ ...text, value: event.target.value })} />
+        </label>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label>Text size<input type="range" className="block w-full accent-[#175c3d]" min={0.025} max={0.12}
+            step={0.005} value={text.size} onChange={event => setText({ ...text, size: Number(event.target.value) })} /></label>
+          <label>Text position<input type="range" className="block w-full accent-[#175c3d]" min={0} max={1}
+            step={0.01} value={text.y} onChange={event => setText({ ...text, y: Number(event.target.value) })} /></label>
+          <label>Text color<select className="mt-1 block min-h-11 w-full rounded-lg border border-[#dce5dc] px-2"
+            value={text.color} onChange={event => setText({ ...text, color: event.target.value })}>
+            <option value="#171717">Black</option><option value="#ffffff">White</option>
+          </select></label>
+        </div>
+      </fieldset>}
       {error && <p role="alert" className="text-sm text-[#8c3829]">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         {post.hasCrop && <button type="button" className={secondary} disabled={busy} onClick={() => void submit(true)}>Restore original</button>}
         <button type="button" className={secondary} disabled={busy} onClick={close}>Cancel</button>
-        <button type="button" className={`${action} bg-[#175c3d] text-white`} disabled={busy || !size.width || (wholePhoto && !covers.length)}
+        <button type="button" className={`${action} bg-[#175c3d] text-white`} disabled={busy || !size.width || (wholePhoto && !covers.length && !text.value.trim())}
           onClick={() => void submit()}>{busy ? "Saving…" : "Save edits"}</button>
       </div>
     </DialogContent>
