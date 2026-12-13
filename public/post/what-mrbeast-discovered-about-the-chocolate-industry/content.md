@@ -38,7 +38,7 @@ The world's largest chocolate companies have known about child labor in their su
 
 In 2001, the industry signed the Harkin-Engel Protocol, an agreement to work toward ending the worst forms of child labor in cocoa. Since then, the industry has repeatedly set targets to reduce child labor, but missed them in 2005, 2008, 2010, and 2020.
 
-![A document on a wooden table labeled "Official notice: 2001, industry pledges to act."](/post/what-mrbeast-discovered-about-the-chocolate-industry/2001-industry-pledge.jpg)
+![A document on a wooden table labeled "Official notice: 2001, reduce child labor."](/post/what-mrbeast-discovered-about-the-chocolate-industry/2001-industry-pledge.jpg)
 
 *In 2001, the chocolate industry pledged to act on child labor in cocoa. The deadlines that followed were missed.*
 
