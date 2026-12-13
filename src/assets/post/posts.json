@@ -3,6 +3,16 @@
   "description": "We believe in creating a community where sustainability is accessible for everyone. We are building the future of our planet, one tree at a time.",
   "posts": [
     {
+      "id": "whatmrbeastdiscoveredaboutthechocolateindustry",
+      "title": "What MrBeast Discovered About the Chocolate Industry",
+      "description": "MrBeast started Feastables in 2022, then found child labor deep in the cocoa supply chain. Here's how it happened and what he's doing about it.",
+      "link": "https://www.forevergreen.earth/post/what-mrbeast-discovered-about-the-chocolate-industry",
+      "slug": "what-mrbeast-discovered-about-the-chocolate-industry",
+      "pubDate": "2026-12-13T12:00:00.000Z",
+      "imageUrl": "/post/what-mrbeast-discovered-about-the-chocolate-industry/thumbnail.jpg",
+      "author": "Forevergreen"
+    },
+    {
       "id": "whynewyorkcantshutdowncanalstreet",
       "title": "Why New York Can't Shut Down Canal Street",
       "description": "Canal Street was once a canal. Follow how it became one of America's most notorious counterfeit markets, and why New York can't shut it down.",
