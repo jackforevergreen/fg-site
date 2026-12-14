@@ -8,6 +8,7 @@ type FolderPost = Post & {
   editedSlides: number[]; slideCount: number; slideOrder: number[]; xOrder: number[];
 };
 type DriveFolder = { number: number; name: string };
+const firstSelectableFolder = 1084;
 type Day = {
   day: string; drafts: FolderPost[]; today: FolderPost[]; upcoming: FolderPost[]; numbers: number[]; configured: string[];
   limits: Record<string, number>; live: boolean; preview: boolean; youtubeCarousels: boolean;
@@ -296,7 +297,9 @@ export function DailyStudio({ user }: { user: User }) {
     return () => clearInterval(timer);
   }, [reload]);
 
-  const available = [...new Map(folders.map(folder => [folder.number, folder])).values()];
+  const available = [...new Map(folders
+    .filter(folder => folder.number >= firstSelectableFolder)
+    .map(folder => [folder.number, folder])).values()];
   const drafts = day?.drafts ?? [];
   const defaultSlots = Array.from({ length: Math.max(3, day?.today.length ?? 0) }, (_, index) => day?.today[index]?.folderNumber ?? null);
   if (day?.preview && !defaultSlots.some(Boolean) && drafts.some(post => post.folderNumber === 1176)) defaultSlots[0] = 1176;
