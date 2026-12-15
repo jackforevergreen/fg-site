@@ -1,4 +1,4 @@
-import { sign } from 'node:crypto';
+import { randomUUID, sign } from 'node:crypto';
 import { ensure, MAX_IMAGE, mime } from './model.mjs';
 
 export const folderNumber = name => Number(/^(\d+)(?=\s|[-_.]|$)/.exec(name)?.[1]) || null;
@@ -55,7 +55,7 @@ export function folderQueue(posts, today, start) {
     upcoming: remaining.slice(3, 3 + 6) };
 }
 
-export async function driveClient() {
+export async function driveClient({ createFiles = false } = {}) {
   const credentials = JSON.parse(process.env.STUDIO_DRIVE_SERVICE_ACCOUNT || process.env.STUDIO_FIREBASE_SERVICE_ACCOUNT || '{}');
   const email = credentials.client_email ?? credentials.clientEmail;
   const key = credentials.private_key ?? credentials.privateKey;
@@ -63,7 +63,9 @@ export async function driveClient() {
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
   const assertion = [encode({ alg: 'RS256', typ: 'JWT' }), encode({
-    iss: email, scope: 'https://www.googleapis.com/auth/drive.readonly',
+    iss: email, scope: createFiles
+      ? 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file'
+      : 'https://www.googleapis.com/auth/drive.readonly',
     aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 300,
   })].join('.');
   const token = await fetch('https://oauth2.googleapis.com/token', {
@@ -73,7 +75,7 @@ export async function driveClient() {
       assertion: `${assertion}.${sign('RSA-SHA256', Buffer.from(assertion), key).toString('base64url')}`,
     }),
   });
-  ensure(token.ok, 503, 'Studio could not authorize read-only Google Drive access.');
+  ensure(token.ok, 503, 'Studio could not authorize Google Drive access.');
   const { access_token: accessToken } = await token.json();
   async function request(path, query) {
     const url = new URL(`https://www.googleapis.com/drive/v3/${path}`);
@@ -100,7 +102,7 @@ export async function driveClient() {
         const response = await request('files', {
           q: `'${parent}' in parents and trashed = false`, supportsAllDrives: true, includeItemsFromAllDrives: true,
           ...(metadata.driveId && { corpora: 'drive', driveId: metadata.driveId }),
-          fields: 'nextPageToken,incompleteSearch,files(id,name,mimeType,size)', pageSize: 1000,
+          fields: 'nextPageToken,incompleteSearch,files(id,name,mimeType,size,appProperties)', pageSize: 1000,
           ...(pageToken && { pageToken }),
         });
         const page = await response.json();
@@ -109,6 +111,38 @@ export async function driveClient() {
         pageToken = page.nextPageToken;
       } while (pageToken);
       return files;
+    },
+    async newFileId() {
+      const { ids } = await (await request('files/generateIds', { count: 1, space: 'drive' })).json();
+      ensure(ids?.length === 1, 502, 'Drive could not reserve an ID for the edited photo.');
+      return ids[0];
+    },
+    async saveEditedPhoto(id, parent, name, sourceKey, type, bytes) {
+      ensure(createFiles, 500, 'Drive file creation was not enabled.');
+      const boundary = randomUUID();
+      const metadata = { id, name, parents: [parent], mimeType: type, appProperties: { studioEdit: sourceKey } };
+      const url = new URL('https://www.googleapis.com/upload/drive/v3/files');
+      url.search = new URLSearchParams({ uploadType: 'multipart', supportsAllDrives: true, fields: 'id' });
+      const response = await fetch(url, {
+        method: 'POST', signal: AbortSignal.timeout(12000), redirect: 'error',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body: Buffer.concat([
+          Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${type}\r\n\r\n`),
+          bytes,
+          Buffer.from(`\r\n--${boundary}--\r\n`),
+        ]),
+      });
+      if (response.status === 409) {
+        const existing = await (await request(`files/${encodeURIComponent(id)}`, {
+          supportsAllDrives: true, fields: 'id,parents,trashed,appProperties',
+        })).json();
+        ensure(!existing.trashed && existing.parents?.includes(parent) && existing.appProperties?.studioEdit === sourceKey,
+          409, 'The edited Drive copy was moved or deleted.');
+        return;
+      }
+      ensure(response.status !== 403 && response.status !== 404, 409,
+        'Studio could not add the edited copy to Drive. Check that its Drive account can add files to this folder.');
+      ensure(response.ok && (await response.json()).id, 502, 'Drive could not confirm the edited photo. Try saving again.');
     },
     async photo(file) {
       ensure(mime.safeParse(file.mimeType).success && Number(file.size) > 0 && Number(file.size) <= MAX_IMAGE,

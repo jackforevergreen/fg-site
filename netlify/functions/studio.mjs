@@ -235,11 +235,39 @@ const mutation = z.discriminatedUnion('operation', [
   }),
 ]);
 
-async function mutatePost(db, bucket, request, uid) {
+async function mutatePost(db, bucket, request, uid, preview) {
   const input = await body(request, mutation);
   const ref = db.collection('studioPosts').doc(input.id);
   const revisionRef = db.collection('studioRevisions').doc();
   const image = 'image' in input ? await storeImage(bucket, input.image) : null;
+  let savedToDrive = false;
+  if (input.operation === 'crop-slide' && !preview) {
+    const post = data(await ref.get());
+    editable(post, input.version);
+    ensure(post.folderNumber && !post.dispatchDay && !post.supersededBy && !post.pending &&
+      post.state !== 'skipped' && post.allSlides?.[input.slide], 409, 'This folder photo is not editable.');
+    if (image.path !== post.allSlides[input.slide].path) {
+      const drive = await driveClient({ createFiles: true });
+      const folder = await findDriveFolder(drive, post.folderNumber);
+      const sourceKey = hash(ref.id, input.slide, post.slideOriginals?.[input.slide]?.path ??
+        post.allSlides[input.slide].path, image.path);
+      const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[image.type];
+      const name = `${post.folderNumber} - Studio edit - ${sourceKey.slice(0, 12)}.${extension}`;
+      const editRef = db.collection('studioDriveEdits').doc(sourceKey);
+      let fileId = (await editRef.get()).get('fileId');
+      if (!fileId) {
+        const reservedId = await drive.newFileId();
+        fileId = await db.runTransaction(async tx => {
+          const snapshot = await tx.get(editRef);
+          if (snapshot.exists) return snapshot.get('fileId');
+          tx.create(editRef, { fileId: reservedId });
+          return reservedId;
+        });
+      }
+      await drive.saveEditedPhoto(fileId, folder.id, name, sourceKey, image.type, imageBytes(input.image));
+      savedToDrive = true;
+    }
+  }
   await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
     editable(post, input.version);
@@ -352,7 +380,7 @@ async function mutatePost(db, bucket, request, uid) {
     tx.update(ref, update);
     audit(db, tx, ref.id, uid, input.operation, { version: update.version ?? post.version });
   });
-  return json({ ok: true });
+  return json({ ok: true, savedToDrive });
 }
 
 async function approveBatch(db, request, uid) {
@@ -713,12 +741,17 @@ async function folderCatalog(drive) {
   return entries;
 }
 
-async function readFolderPhotos(number) {
-  const drive = await driveClient();
+async function findDriveFolder(drive, number) {
   const folders = (await folderCatalog(drive)).filter(folder => folder.number === number);
   ensure(folders.length === 1, 409, folders.length ? 'More than one Drive folder uses that number.' : 'That numbered folder is missing.');
   const [folder] = folders;
-  const files = (await drive.children(folder.id)).filter(file => /^image\//.test(file.mimeType))
+  return folder;
+}
+
+async function readFolderPhotos(number) {
+  const drive = await driveClient();
+  const folder = await findDriveFolder(drive, number);
+  const files = (await drive.children(folder.id)).filter(file => /^image\//.test(file.mimeType) && !file.appProperties?.studioEdit)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id.localeCompare(b.id));
   ensure(files.length && files.length <= 35, 400, 'Choose a folder with 1–35 supported images.');
   return { drive, folder, files };
@@ -990,7 +1023,7 @@ const adminActions = {
     return readImage(bucket, params.get('original') === 'true' ? post.cropOriginal ?? post.image : post.image);
   },
   'POST rewrite-caption': ({ db, bucket, request }) => rewriteCaption(db, bucket, request),
-  'POST mutate': ({ db, bucket, request, uid }) => mutatePost(db, bucket, request, uid),
+  'POST mutate': ({ db, bucket, request, uid, preview }) => mutatePost(db, bucket, request, uid, preview),
   'POST approve-batch': ({ db, request, uid }) => approveBatch(db, request, uid),
   'POST publish': ({ db, bucket, request }) => publish(db, bucket, request),
   'POST publish-next': ({ db, bucket, request, uid }) => publishNext(db, bucket, request, uid),

@@ -71,8 +71,9 @@ function FolderCard({ user, post, day, visible, reload, report }: {
   const unavailable = selected.some(name => !connected(name));
   const payload = { caption, hashtags: tagsOf(tags), platforms: selected };
   const mutate = useCallback(async (operation: string, fields: object) => {
-    await studioRequest(user, "mutate", {}, { id: post.id, version: post.version, operation, ...fields });
+    const response = await studioRequest(user, "mutate", {}, { id: post.id, version: post.version, operation, ...fields });
     await reload();
+    return response;
   }, [user, post.id, post.version, reload]);
 
   useEffect(() => {
@@ -178,9 +179,10 @@ function FolderCard({ user, post, day, visible, reload, report }: {
       {editing && <CropPhoto user={user} slide={shown} post={{ ...post, hasCrop: post.editedSlides?.includes(shown) ?? false }}
         close={() => setEditing(false)}
         save={async file => {
-          await mutate("crop-slide", { slide: shown, image: await encodePhoto(file) });
+          const response = await mutate("crop-slide", { slide: shown, image: await encodePhoto(file) });
+          const result: { savedToDrive: boolean } = await response.json();
           setEditing(false);
-          report("Photo saved to the draft.");
+          report(result.savedToDrive ? "Photo saved to the draft and added to Drive." : "Photo saved to the draft.");
         }}
         restore={async () => { await mutate("restore-slide", { slide: shown }); setEditing(false); }} />}
     {post.slideCount > 1 && <div className={panel}>
