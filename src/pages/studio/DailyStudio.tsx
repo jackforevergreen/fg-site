@@ -65,6 +65,12 @@ function FolderCard({ user, post, day, visible, reload, report }: {
   const flags = [...post.warnings.factual, ...post.warnings.attribution];
   const dirty = caption.trim() !== post.caption || tagsOf(tags).join(" ") !== post.hashtags.join(" ") || [...selected].sort().join() !== [...post.platforms].sort().join();
   const slideDirty = slideOrder.join() !== post.slideOrder.join() || x.join() !== post.xOrder.join();
+  const refreshBlocked = post.pending ? "Resolve the pending revision to refresh photos."
+    : editing ? "Close the photo editor to refresh photos."
+    : busy ? "Wait for the current save to finish."
+    : slideDirty ? "Save the photo selection to refresh photos."
+    : dirty ? "Save your draft edits to refresh photos."
+    : "";
   const oversize = selected.filter(name => (name === "x" ? x.length : slideOrder.length) > day.limits[name]);
   const connected = (name: string) => day.configured.includes(name) &&
     (name !== "youtube-community" || slideOrder.length === 1 || day.youtubeCarousels);
@@ -171,10 +177,11 @@ function FolderCard({ user, post, day, visible, reload, report }: {
           </div>
           {!locked && <div className="flex flex-wrap gap-2">
             <button className={button} disabled={busy || Boolean(post.pending)} onClick={() => setEditing(true)}>Edit photo</button>
-            <button className={button} disabled={busy || dirty || slideDirty || editing || Boolean(post.pending)}
+            <button className={button} disabled={Boolean(refreshBlocked)}
               onClick={() => void refreshPhotos()}>{refreshing ? "Refreshing photos…" : "Refresh photos"}</button>
           </div>}
         </div>
+        {!locked && !refreshing && refreshBlocked && <p className="mt-2 text-xs text-[#597062]" role="status">{refreshBlocked}</p>}
       </div>
       {editing && <CropPhoto user={user} slide={shown} post={{ ...post, hasCrop: post.editedSlides?.includes(shown) ?? false }}
         close={() => setEditing(false)}
