@@ -46,6 +46,7 @@ const App = () => (
             <Routes>
               <Route path="/admin/content" element={<Suspense fallback={<p className="p-6">Loading Studio…</p>}><ContentStudio /></Suspense>} />
               <Route path="/admin/shorts" element={<Suspense fallback={<p className="p-6">Loading Studio…</p>}><ContentStudio shorts /></Suspense>} />
+              <Route path="/admin/script-notes" element={<Suspense fallback={<p className="p-6">Loading Studio…</p>}><ContentStudio scriptNotes /></Suspense>} />
               <Route path="/" element={<Index />} />
               <Route path="/carboncredits" element={<CarbonCredis />} />
               <Route path="/cart" element={<Cart />} />

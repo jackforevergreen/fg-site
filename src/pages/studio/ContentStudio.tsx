@@ -1,4 +1,5 @@
 import Shorts from "./Shorts";
+import ScriptNotes from "./ScriptNotes";
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { onIdTokenChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import {
@@ -604,7 +605,7 @@ function Workspace({ user }: { user: User }) {
   </div>;
 }
 
-export default function ContentStudio({ shorts = false }: { shorts?: boolean }) {
+export default function ContentStudio({ shorts = false, scriptNotes = false }: { shorts?: boolean; scriptNotes?: boolean }) {
   const [pastDrafts, setPastDrafts] = useState(false);
   const [history, setHistory] = useState(() => new URLSearchParams(window.location.search).has("history"));
   const [session, setSession] = useState<{ user: User | null; admin: boolean } | null>(null);
@@ -624,10 +625,13 @@ export default function ContentStudio({ shorts = false }: { shorts?: boolean }) 
       <button className={secondary} onClick={() => void signOut(auth)}><LogOut size={16} aria-hidden /> Sign out</button>
     </header>
     <main className="mx-auto max-w-screen-2xl px-4 py-6 sm:px-8">
-      {shorts ? <Shorts key={session.user.uid} /> : <>
+      {scriptNotes ? <ScriptNotes key={session.user.uid} /> : shorts ? <Shorts key={session.user.uid} /> : <>
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
         <h1 className="text-3xl font-bold">Content Studio</h1>
-        <a className={secondary} href="/admin/shorts">Shorts studio →</a>
+        <div className="flex flex-wrap gap-2">
+          <a className={secondary} href="/admin/script-notes">Script Notes →</a>
+          <a className={secondary} href="/admin/shorts">Shorts studio →</a>
+        </div>
 
       </div>
       <DailyStudio key={session.user.uid} user={session.user} />
