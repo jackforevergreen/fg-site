@@ -89,6 +89,20 @@ export async function driveClient() {
       ensure(text.length <= limit, 413, 'The script is too long. Keep it under 200,000 characters.');
       return text;
     },
+    async storyboardAudio(id, limit) {
+      const parent = process.env.STUDIO_VOICEOVER_FOLDER;
+      ensure(parent, 503, 'Voiceover Drive folder is not configured.');
+      const file = await (await request('files/' + encodeURIComponent(id), {
+        fields: 'name,parents,mimeType,size,trashed', supportsAllDrives: true,
+      })).json();
+      ensure(!file.trashed && file.parents?.includes(parent), 403, 'Choose a file in the approved Voiceovers folder.');
+      ensure(file.mimeType.startsWith('audio/') && /[.](mp3|m4a|wav)$/i.test(file.name) &&
+        Number(file.size) > 0 && Number(file.size) <= limit, 400, 'Choose MP3, WAV or M4A up to 24 MiB.');
+      const response = await request('files/' + encodeURIComponent(id), { alt: 'media', supportsAllDrives: true });
+      const bytes = Buffer.from(await response.arrayBuffer());
+      ensure(bytes.length === Number(file.size), 409, 'The recording changed during import.');
+      return { name: file.name, bytes };
+    },
     async photo(file) {
       ensure(mime.safeParse(file.mimeType).success && Number(file.size) > 0 && Number(file.size) <= MAX_IMAGE,
         413, 'A folder image exceeds the 4 MiB limit or uses an unsupported format.');

@@ -11,6 +11,7 @@ import {
 import { driveClient, folderNumber, folderQueue, mediaLimits, orderSlides, publicationSlides, slidesFor } from '../studio/folders.mjs';
 import { createPost, getPost, listAccounts, uploadMedia } from '../studio/postonce.mjs';
 import { shortsActions } from '../studio/shorts.mjs';
+import { storyboardActions } from "../studio/storyboards.mjs";
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 const json = (data, status = 200) => Response.json(data, { status, headers });
@@ -901,6 +902,9 @@ const dotActions = {
 
 const shorts = shortsActions({ body, data, json, driveClient });
 Object.assign(adminActions, shorts.admin);
+const boards = storyboardActions({ body, json, driveClient });
+Object.assign(adminActions, boards.admin);
+Object.assign(shorts.worker, boards.worker);
 const shortsReady = () => {
   const token = process.env.STUDIO_SHORTS_WORKER_TOKEN;
   return token?.length >= 32 && token !== process.env.STUDIO_DOT_TOKEN && token !== process.env.STUDIO_YOUTUBE_WORKER_TOKEN;

@@ -1,3 +1,4 @@
+import { StoryboardStudio } from "./StoryboardStudio";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
 import { Check, CircleAlert, Clapperboard, FileText, Mic, Pause, Play, RefreshCw, Sparkles, X } from "lucide-react";
@@ -255,6 +256,14 @@ function ProjectView({ user, folderId, changed }: { user: User; folderId: string
 }
 
 export function ShortsStudio({ user }: { user: User }) {
+  const [legacy,setLegacy]=useState(() => new URLSearchParams(window.location.search).has("video"));
+  return <div className="space-y-4">
+    <button className={secondary} onClick={()=>setLegacy(!legacy)}>{legacy?"← Voiceover storyboards":"Open long-form script tools"}</button>
+    {legacy?<LongFormShorts user={user}/>:<StoryboardStudio user={user}/>}
+  </div>;
+}
+
+function LongFormShorts({ user }: { user: User }) {
   const [folders, setFolders] = useState<Folder[]>();
   const [error, setError] = useState("");
   const [selected, setSelected] = useState(() => new URLSearchParams(window.location.search).get("video") ?? "");
