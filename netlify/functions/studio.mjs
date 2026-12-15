@@ -8,7 +8,7 @@ import {
   approved, changed, copy, currentApproval, destination, destinations, editable, ensure, hash, id, imageBytes, imageInput,
   MAX_BATCH, photo, platform, StudioError, submission, submittedImage, version, warnings,
 } from '../studio/model.mjs';
-import { driveClient, folderNumber, folderQueue, mediaLimits, orderSlides, publicationSlides, slidesFor } from '../studio/folders.mjs';
+import { driveClient, folderNumber, folderQueue, mediaLimits, orderSlides, publicationSlides, refreshSlides, slidesFor } from '../studio/folders.mjs';
 import { createPost, getPost, listAccounts, uploadMedia } from '../studio/postonce.mjs';
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -713,12 +713,7 @@ async function folderCatalog(drive) {
   return entries;
 }
 
-async function importFolder(db, bucket, request, uid) {
-  const { number } = await body(request, z.object({ number: folderIndex }));
-  const posts = db.collection('studioPosts');
-  const ref = posts.doc(hash('drive-folder', number));
-  const existing = await ref.get();
-  if (existing.exists) return json({ id: ref.id, used: existing.get('state') === 'skipped' || isDispatched(existing.data()) });
+async function readFolderPhotos(number) {
   const drive = await driveClient();
   const folders = (await folderCatalog(drive)).filter(folder => folder.number === number);
   ensure(folders.length === 1, 409, folders.length ? 'More than one Drive folder uses that number.' : 'That numbered folder is missing.');
@@ -726,6 +721,16 @@ async function importFolder(db, bucket, request, uid) {
   const files = (await drive.children(folder.id)).filter(file => /^image\//.test(file.mimeType))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id.localeCompare(b.id));
   ensure(files.length && files.length <= 35, 400, 'Choose a folder with 1–35 supported images.');
+  return { drive, folder, files };
+}
+
+async function importFolder(db, bucket, request, uid) {
+  const { number } = await body(request, z.object({ number: folderIndex }));
+  const posts = db.collection('studioPosts');
+  const ref = posts.doc(hash('drive-folder', number));
+  const existing = await ref.get();
+  if (existing.exists) return json({ id: ref.id, used: existing.get('state') === 'skipped' || isDispatched(existing.data()) });
+  const { drive, folder, files } = await readFolderPhotos(number);
   const legacyRefs = files.map(file => posts.doc(hash('dot', 'drive-' + file.id)));
   const legacy = await db.getAll(...legacyRefs);
   if (legacy.some(doc => doc.exists && (doc.get('state') === 'skipped' || isDispatched(doc.data())))) {
@@ -756,11 +761,45 @@ async function importFolder(db, bucket, request, uid) {
   });
 }
 
+function checkPhotoRefresh(post, expectedVersion) {
+  editable(post, expectedVersion);
+  ensure(post.folderNumber && !post.dispatchDay && ['review', 'approved'].includes(post.state), 409,
+    'Only unsent Drive folder drafts can refresh photos.');
+  ensure(!post.pending, 409, 'Resolve the open revision request before refreshing photos.');
+}
+
+async function refreshFolderPhotos(db, bucket, request, uid) {
+  const input = await body(request, checkedPost);
+  const posts = db.collection('studioPosts');
+  const ref = posts.doc(input.id);
+  const post = data(await ref.get());
+  checkPhotoRefresh(post, input.version);
+  const { drive, files } = await readFolderPhotos(post.folderNumber);
+  const images = await Promise.all(files.map(async file => storeImage(bucket, await drive.photo(file))));
+  const fields = refreshSlides(post, images);
+  const mappings = files.map(file => db.collection('studioDriveFiles').doc(hash('drive-' + file.id)));
+  const legacyRefs = files.map(file => posts.doc(hash('dot', 'drive-' + file.id)));
+  return db.runTransaction(async tx => {
+    checkPhotoRefresh(data(await tx.get(ref)), input.version);
+    const [owners, legacy] = await Promise.all([tx.getAll(...mappings), tx.getAll(...legacyRefs)]);
+    ensure(owners.every(doc => !doc.exists || doc.get('postId') === ref.id) &&
+      legacy.every(doc => !doc.exists || (!isDispatched(doc.data()) && doc.get('state') !== 'skipped' &&
+        !doc.get('pending') && (!doc.get('supersededBy') || doc.get('supersededBy') === ref.id))),
+    409, 'A Drive photo belongs to another active or previously used post.');
+    for (const owner of owners) if (!owner.exists) tx.create(owner.ref, { postId: ref.id });
+    for (const old of legacy) if (old.exists && !old.get('supersededBy')) tx.update(old.ref, { supersededBy: ref.id });
+    if (!fields) return json({ changed: false });
+    tx.update(ref, changed(post, { ...fields, photosRefreshVersion: post.version + 1, cropOriginal: null }));
+    audit(db, tx, ref.id, uid, 'refresh-photos', { version: post.version + 1, count: images.length });
+    return json({ changed: true });
+  });
+}
+
 function readPost(doc) {
   const post = doc.data();
   return {
     id: doc.id, order: post.order, folderNumber: post.folderNumber, folderName: post.folderName, dispatchDay: post.dispatchDay,
-    caption: post.caption, hashtags: post.hashtags, hasCrop: Boolean(post.cropOriginal),
+    caption: post.caption, hashtags: post.hashtags, hasCrop: Boolean(post.cropOriginal), photosRefreshVersion: post.photosRefreshVersion,
     editedSlides: (post.slideOriginals ?? []).flatMap((image, index) => image ? [index] : []),
     slideCount: (post.allSlides ?? slidesFor(post)).length, slideOrder: post.slideOrder ?? [0],
     xOrder: post.xOrder?.map(index => post.slideOrder[index]) ?? (post.slideOrder ?? [0]).slice(0, 4),
@@ -877,6 +916,7 @@ const adminActions = {
     return json(folders.map(({ number, name }) => ({ number, name })));
   },
   'POST import-folder': ({ db, bucket, request, uid }) => importFolder(db, bucket, request, uid),
+  'POST refresh-folder-photos': ({ db, bucket, request, uid }) => refreshFolderPhotos(db, bucket, request, uid),
   'POST publish-day': ({ db, bucket, request, uid }) => publishDay(db, bucket, request, uid),
   'GET batches': async ({ db, params }) => {
     let query = db.collection('studioBatches').orderBy(FieldPath.documentId()).limit(51);

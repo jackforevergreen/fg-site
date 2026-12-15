@@ -4,7 +4,7 @@ import { CropPhoto } from "./CropPhoto";
 import { encodePhoto, getStudio, studioRequest, type Post } from "./api";
 
 type FolderPost = Post & {
-  folderNumber: number; folderName: string; dispatchDay?: string;
+  folderNumber: number; folderName: string; dispatchDay?: string; photosRefreshVersion?: number;
   editedSlides: number[]; slideCount: number; slideOrder: number[]; xOrder: number[];
 };
 type DriveFolder = { number: number; name: string };
@@ -53,6 +53,7 @@ function FolderCard({ user, post, day, visible, reload, report }: {
   const [feedback, setFeedback] = useState("");
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [slideOrder, setSlideOrder] = useState(post.slideOrder);
   const [x, setX] = useState(post.xOrder);
@@ -126,6 +127,23 @@ function FolderCard({ user, post, day, visible, reload, report }: {
     finally { setBusy(false); }
   }
 
+  async function refreshPhotos() {
+    setBusy(true);
+    setRefreshing(true);
+    report("");
+    try {
+      const response = await studioRequest(user, "refresh-folder-photos", {}, { id: post.id, version: post.version });
+      const result: { changed: boolean } = await response.json();
+      await reload();
+      report(result.changed ? "Photos refreshed from Drive. Review the carousel before approving." : "Photos already match Drive.");
+    } catch (error) {
+      report(failure(error));
+    } finally {
+      setRefreshing(false);
+      setBusy(false);
+    }
+  }
+
   function arrange(next: number[]) {
     setSlideOrder(next);
     const kept = x.filter(index => next.includes(index));
@@ -150,7 +168,11 @@ function FolderCard({ user, post, day, visible, reload, report }: {
             {slideOrder.length > 1 && <button className={button} aria-label="Next photo" disabled={position === slideOrder.length - 1}
               onClick={() => setShown(slideOrder[position + 1])}>›</button>}
           </div>
-          {!locked && <button className={button} disabled={busy || Boolean(post.pending)} onClick={() => setEditing(true)}>Edit photo</button>}
+          {!locked && <div className="flex flex-wrap gap-2">
+            <button className={button} disabled={busy || Boolean(post.pending)} onClick={() => setEditing(true)}>Edit photo</button>
+            <button className={button} disabled={busy || dirty || slideDirty || editing || Boolean(post.pending)}
+              onClick={() => void refreshPhotos()}>{refreshing ? "Refreshing photos…" : "Refresh photos"}</button>
+          </div>}
         </div>
       </div>
       {editing && <CropPhoto user={user} slide={shown} post={{ ...post, hasCrop: post.editedSlides?.includes(shown) ?? false }}
@@ -258,7 +280,7 @@ function FolderCard({ user, post, day, visible, reload, report }: {
         disabled={busy || dirty || slideDirty || !selected.length || unavailable || oversize.length > 0 || Boolean(post.pending) || (flags.length > 0 && !checked)}
         onClick={() => void act("approve", { ...payload, warningsChecked: checked })}>Approve</button>}
       <button className={button} disabled={busy} onClick={() => void act("skip")}>Skip</button>
-      <span role="status" className="text-xs text-[#597062]">{busy ? "Saving…" : saveFailed ? "Could not autosave" : dirty ? "Unsaved edits" : ""}</span>
+      <span role="status" className="text-xs text-[#597062]">{busy && !refreshing ? "Saving…" : saveFailed ? "Could not autosave" : dirty ? "Unsaved edits" : ""}</span>
     </div>}
     </div>
     </div>
@@ -425,7 +447,7 @@ export function DailyStudio({ user }: { user: User }) {
         disabled={importing} onClick={() => chooseFolder(null)}>Remove from today</button>}
     </section>
     {day && drafts.filter(post => slots.includes(post.folderNumber)).map(post => <div key={post.id} hidden={active?.id !== post.id}>
-      <FolderCard user={user} post={post} day={day} visible={active?.id === post.id} reload={reload} report={setMessage} />
+      <FolderCard key={post.photosRefreshVersion} user={user} post={post} day={day} visible={active?.id === post.id} reload={reload} report={setMessage} />
     </div>)}
     {!active && !importing && <p className="text-sm text-[#597062]">{day ? "Choose a folder for the selected slot to review it here." : "Loading Studio…"}</p>}
     {day && !day.preview && <section>

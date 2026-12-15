@@ -16,6 +16,37 @@ export function orderSlides(images, cover) {
   return { slideOrder, slides: slideOrder.map(index => images[index]) };
 }
 
+export function refreshSlides(post, images) {
+  const previous = post.allSlides ?? slidesFor(post);
+  const unmatched = new Set(previous.keys());
+  const oldToNew = new Map();
+  const added = [];
+  const slideOriginals = [];
+  const allSlides = images.map((image, index) => {
+    const oldIndex = [...unmatched].find(old => (post.slideOriginals?.[old] ?? previous[old]).path === image.path);
+    if (oldIndex === undefined) {
+      added.push(index);
+      slideOriginals.push(null);
+      return image;
+    }
+    unmatched.delete(oldIndex);
+    oldToNew.set(oldIndex, index);
+    slideOriginals.push(post.slideOriginals?.[oldIndex] ?? null);
+    return previous[oldIndex];
+  });
+  if (!added.length && !unmatched.size) return null;
+  const retained = (post.slideOrder ?? [...previous.keys()]).filter(index => oldToNew.has(index));
+  const slideOrder = [...retained.map(index => oldToNew.get(index)), ...added];
+  if (!slideOrder.length) slideOrder.push(0);
+  const slides = slideOrder.map(index => allSlides[index]);
+  const xOrder = post.xOrder?.map(position => slideOrder.indexOf(oldToNew.get(post.slideOrder[position])))
+    .filter(position => position >= 0) ?? [];
+  return {
+    allSlides, slideOriginals, slideOrder, slides, image: slides[0],
+    xOrder: xOrder.length ? xOrder : slides.slice(0, 4).map((_, index) => index),
+  };
+}
+
 export function folderQueue(posts, today, start) {
   const postedToday = posts.filter(post => post.dispatchDay === today);
   const remaining = posts.filter(post => !post.dispatchDay && post.state !== 'skipped' && post.folderNumber >= start)
