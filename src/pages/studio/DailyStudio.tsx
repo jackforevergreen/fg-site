@@ -187,9 +187,10 @@ function FolderCard({ user, post, day, visible, reload, report }: {
         close={() => setEditing(false)}
         save={async file => {
           const response = await mutate("crop-slide", { slide: shown, image: await encodePhoto(file) });
-          const result: { savedToDrive: boolean } = await response.json();
+          const result: { savedToDrive: boolean; driveWarning?: string } = await response.json();
           setEditing(false);
-          report(result.savedToDrive ? "Photo saved to the draft and added to Drive." : "Photo saved to the draft.");
+          const saved = result.savedToDrive ? "Photo saved to the draft and added to Drive." : "Photo saved to the draft.";
+          report(result.driveWarning ? `${saved} ${result.driveWarning}` : saved);
         }}
         restore={async () => { await mutate("restore-slide", { slide: shown }); setEditing(false); }} />}
     {post.slideCount > 1 && <div className={panel}>

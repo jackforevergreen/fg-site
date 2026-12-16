@@ -240,35 +240,7 @@ async function mutatePost(db, bucket, request, uid, preview) {
   const ref = db.collection('studioPosts').doc(input.id);
   const revisionRef = db.collection('studioRevisions').doc();
   const image = 'image' in input ? await storeImage(bucket, input.image) : null;
-  let savedToDrive = false;
-  if (input.operation === 'crop-slide' && !preview) {
-    const post = data(await ref.get());
-    editable(post, input.version);
-    ensure(post.folderNumber && !post.dispatchDay && !post.supersededBy && !post.pending &&
-      post.state !== 'skipped' && post.allSlides?.[input.slide], 409, 'This folder photo is not editable.');
-    if (image.path !== post.allSlides[input.slide].path) {
-      const drive = await driveClient({ createFiles: true });
-      const folder = await findDriveFolder(drive, post.folderNumber);
-      const sourceKey = hash(ref.id, input.slide, post.slideOriginals?.[input.slide]?.path ??
-        post.allSlides[input.slide].path, image.path);
-      const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[image.type];
-      const name = `${post.folderNumber} - Studio edit - ${sourceKey.slice(0, 12)}.${extension}`;
-      const editRef = db.collection('studioDriveEdits').doc(sourceKey);
-      let fileId = (await editRef.get()).get('fileId');
-      if (!fileId) {
-        const reservedId = await drive.newFileId();
-        fileId = await db.runTransaction(async tx => {
-          const snapshot = await tx.get(editRef);
-          if (snapshot.exists) return snapshot.get('fileId');
-          tx.create(editRef, { fileId: reservedId });
-          return reservedId;
-        });
-      }
-      await drive.saveEditedPhoto(fileId, folder.id, name, sourceKey, image.type, imageBytes(input.image));
-      savedToDrive = true;
-    }
-  }
-  await db.runTransaction(async tx => {
+  const editedPost = await db.runTransaction(async tx => {
     const post = data(await tx.get(ref));
     editable(post, input.version);
     ensure(!post.supersededBy, 409, 'Use the combined Drive folder draft.');
@@ -311,7 +283,7 @@ async function mutatePost(db, bucket, request, uid, preview) {
       case 'crop-slide':
       case 'restore-slide': {
         const allSlides = [...(post.allSlides ?? [])];
-        ensure(allSlides[input.slide] && post.state !== 'skipped' && !post.pending, 409, 'This slide is not editable.');
+        ensure(allSlides[input.slide] && !post.dispatchDay && post.state !== 'skipped' && !post.pending, 409, 'This slide is not editable.');
         const originals = allSlides.map((_, index) => post.slideOriginals?.[index] ?? null);
         if (input.operation === 'restore-slide') {
           ensure(originals[input.slide], 409, 'This slide has no original to restore.');
@@ -370,7 +342,7 @@ async function mutatePost(db, bucket, request, uid, preview) {
     if (post.folderNumber && 'platforms' in input && input.platforms) {
       tx.set(db.collection('studioPreferences').doc(uid), { platforms: input.platforms });
     }
-    if (!Object.keys(update).length) return;
+    if (!Object.keys(update).length) return input.operation === 'crop-slide' && post.slideOriginals?.[input.slide] ? post : null;
     if (!post.folderNumber && ('caption' in update || 'image' in update)) {
       await reserveFingerprint(db, tx, ref.id, { ...post, ...update });
     }
@@ -379,8 +351,39 @@ async function mutatePost(db, bucket, request, uid, preview) {
     }
     tx.update(ref, update);
     audit(db, tx, ref.id, uid, input.operation, { version: update.version ?? post.version });
+    return input.operation === 'crop-slide' ? post : null;
   });
-  return json({ ok: true, savedToDrive });
+
+  let savedToDrive = false;
+  let driveWarning;
+  if (editedPost?.folderNumber && !preview) {
+    const post = editedPost;
+    try {
+      const drive = await driveClient({ createFiles: true });
+      const folder = await findDriveFolder(drive, post.folderNumber);
+      const sourceKey = hash(ref.id, input.slide, post.slideOriginals?.[input.slide]?.path ??
+        post.allSlides[input.slide].path, image.path);
+      const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[image.type];
+      const name = `${post.folderNumber} - Studio edit - ${sourceKey.slice(0, 12)}.${extension}`;
+      const editRef = db.collection('studioDriveEdits').doc(sourceKey);
+      let fileId = (await editRef.get()).get('fileId');
+      if (!fileId) {
+        const reservedId = await drive.newFileId();
+        fileId = await db.runTransaction(async tx => {
+          const snapshot = await tx.get(editRef);
+          if (snapshot.exists) return snapshot.get('fileId');
+          tx.create(editRef, { fileId: reservedId });
+          return reservedId;
+        });
+      }
+      await drive.saveEditedPhoto(fileId, folder.id, name, sourceKey, image.type, imageBytes(input.image));
+      savedToDrive = true;
+    } catch (error) {
+      driveWarning = error instanceof StudioError ? error.message : 'Drive could not confirm the edited copy.';
+      console.warn('Studio Drive photo copy failed', { name: error?.name, code: error?.code });
+    }
+  }
+  return json({ ok: true, savedToDrive, driveWarning });
 }
 
 async function approveBatch(db, request, uid) {
