@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { GoogleAuth } from 'google-auth-library';
+import { cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 
 const link = z.string().trim().max(2048).url().regex(/^https?:\/\//i)
@@ -9,23 +11,36 @@ const application = z.object({
   note: z.string().trim().min(1).max(1000),
 });
 
-const sheet = '1sqdElzaWRXr0jjxhtJQ2ficbMq_0W5UP1lhTYMFq31w';
+function app() {
+  return getApps()[0] ?? initializeApp({
+    credential: cert(JSON.parse(process.env.STUDIO_FIREBASE_SERVICE_ACCOUNT)),
+  });
+}
 
-export async function appendRow(row) {
-  const credentials = JSON.parse(process.env.EDITOR_SHEETS_SERVICE_ACCOUNT ||
-    process.env.STUDIO_DRIVE_SERVICE_ACCOUNT || process.env.STUDIO_FIREBASE_SERVICE_ACCOUNT);
-  const auth = new GoogleAuth({
-    credentials,
-    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
-  });
-  const client = await auth.getClient();
-  await client.request({
-    url: `https://sheets.googleapis.com/v4/spreadsheets/${sheet}/values/Applications!A:F:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
-    method: 'POST',
-    data: { values: [row] },
-    timeout: 8000,
-    retry: false,
-  });
+function collection() {
+  return getFirestore(app()).collection('editorApplications');
+}
+
+async function save(entry) {
+  await collection().doc(entry.code).create(entry);
+}
+
+async function verify(token) {
+  return getAuth(app()).verifyIdToken(token, true);
+}
+
+async function list() {
+  const snapshot = await collection().orderBy('submitted', 'desc').get();
+  return snapshot.docs.map(doc => doc.data());
+}
+
+export async function results(request, authenticate = verify, read = list) {
+  const headers = { 'Cache-Control': 'private, no-store' };
+  const token = /^Bearer (\S+)$/.exec(request.headers.get('Authorization') ?? '')?.[1];
+  const user = token && await authenticate(token).catch(() => null);
+  if (!user) return new Response(null, { status: 401, headers });
+  if (user.studioAdmin !== true) return new Response(null, { status: 403, headers });
+  return Response.json(await read(), { headers });
 }
 
 export async function handle(request, append) {
@@ -36,7 +51,7 @@ export async function handle(request, append) {
   if (!result.success) return new Response(null, { status: 400 });
   const code = randomBytes(6).toString('hex').toUpperCase();
   try {
-    await append([new Date().toISOString(), code, ...result.data.videos, result.data.note]);
+    await append({ submitted: new Date().toISOString(), code, ...result.data });
     return Response.json({ code }, { status: 201 });
   } catch (error) {
     console.error('Editor application write failed', error.response?.status ?? 'configuration or network');
@@ -44,7 +59,7 @@ export async function handle(request, append) {
   }
 }
 
-export default request => handle(request, appendRow);
+export default request => request.method === 'GET' ? results(request) : handle(request, save);
 export const config = {
   path: '/api/editor-applications',
   rateLimit: { windowLimit: 10, windowSize: 60, aggregateBy: ['ip'] },

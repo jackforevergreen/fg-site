@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handle } from '../netlify/functions/editor-applications.mjs';
+import { handle, results } from '../netlify/functions/editor-applications.mjs';
 
 const videos = [1, 2, 3].map(i => 'https://example.com/' + i);
 const request = body => new Request('https://example.org/api/editor-applications', {
@@ -11,7 +11,9 @@ test('only confirms after writing the matching code and all four fields', async 
   let row;
   const response = await handle(request({ videos, note: ' Climate stories ' }), values => { row = values; });
   assert.equal(response.status, 201);
-  assert.deepEqual(row.slice(1), [(await response.json()).code, ...videos, 'Climate stories']);
+  assert.equal(row.code, (await response.json()).code);
+  assert.deepEqual(row.videos, videos);
+  assert.equal(row.note, "Climate stories");
 });
 
 test('rejects invalid submissions before writing', async () => {
@@ -24,4 +26,15 @@ test('rejects invalid submissions before writing', async () => {
 
 test('reports storage failure', async () => {
   assert.equal((await handle(request({ videos, note: 'Hi' }), () => Promise.reject(new Error()))).status, 503);
+});
+
+test('only verified Studio admins can read applications', async () => {
+  const url = 'https://example.org/api/editor-applications';
+  const req = new Request(url, { headers: { Authorization: 'Bearer token' } });
+  assert.equal((await results(new Request(url), assert.fail, assert.fail)).status, 401);
+  assert.equal((await results(req, async () => { throw new Error(); }, assert.fail)).status, 401);
+  assert.equal((await results(req, async () => ({}), assert.fail)).status, 403);
+  const response = await results(req, async () => ({ studioAdmin: true }), async () => [{ videos }]);
+  assert.deepEqual(await response.json(), [{ videos }]);
+  assert.match(response.headers.get('cache-control'), /no-store/);
 });
