@@ -4,12 +4,12 @@ import { signInWithPopup, signOut } from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 
-type Entry = { name?: string; email?: string; submitted: string; code: string; videos: string[]; note: string };
+type Entry = { name?: string; email?: string; submitted: string; code: string; videos: string[]; note: string; hourlyRate?: number; myScore: number | null; reviewCount: number };
 
 function download(entries: Entry[]) {
   const rows = [
-    ["Submitted (UTC)", "Upwork code", "Name", "Email", "Video 1", "Video 2", "Video 3", "Why Forevergreen?"],
-    ...entries.map(entry => [entry.submitted, entry.code, entry.name ?? "", entry.email ?? "", ...entry.videos, entry.note]),
+    ["Submitted (UTC)", "Upwork code", "Name", "Email", "Video 1", "Video 2", "Video 3", "Why Forevergreen?", "Expected hourly wage (USD)"],
+    ...entries.map(entry => [entry.submitted, entry.code, entry.name ?? "", entry.email ?? "", ...entry.videos, entry.note, entry.hourlyRate?.toFixed(2) ?? ""]),
   ];
   function quote(value: string) {
     const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
@@ -24,6 +24,41 @@ function download(entries: Entry[]) {
 }
 
 const button = "rounded-full bg-emerald-900 px-5 py-3 font-semibold text-white disabled:opacity-50";
+
+function EditorScore({ entry, save }: { entry: Entry; save: (score: number) => Promise<void> }) {
+  const [selected, setSelected] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function submit() {
+    setSaving(true);
+    setFailed(false);
+    try {
+      await save(Number(selected));
+      setSelected("");
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <div className="mt-4 flex flex-wrap items-center gap-3">
+    <label>Your score out of 10
+      <select className="ml-2 rounded border p-2" disabled={saving}
+        value={selected || entry.myScore?.toString() || ""} onChange={event => setSelected(event.target.value)}>
+        <option value="" disabled>Choose score</option>
+        {Array.from({ length: 10 }, (_, index) => index + 1).map(score =>
+          <option key={score} value={score}>{score}</option>
+        )}
+      </select>
+    </label>
+    <button className={button} disabled={saving || !selected || Number(selected) === entry.myScore}
+      onClick={submit}>{saving ? "Saving…" : "Save score"}</button>
+    <span>{entry.reviewCount} of 3 reviews</span>
+    {failed && <p role="alert">Couldn’t save your score. Please try again.</p>}
+  </div>;
+}
 
 export default function EditorAdmin() {
   const { user, loading } = useAuth();
@@ -47,6 +82,18 @@ export default function EditorAdmin() {
   });
   const entries = query.data ?? [];
   const shown = entries.filter(entry => [entry.code, entry.name, entry.email].some(value => value?.toLowerCase().includes(search.trim().toLowerCase())));
+
+  async function saveScore(code: string, score: number) {
+    if (!user) throw new Error("Sign-in required");
+    const token = await user.getIdToken();
+    const response = await fetch("/api/editor-applications", {
+      method: "PATCH",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ code, score }),
+    });
+    if (!response.ok) throw new Error("Couldn’t save score");
+    await query.refetch();
+  }
 
   async function session() {
     setFailed(false);
@@ -88,6 +135,7 @@ export default function EditorAdmin() {
                 <time className="text-sm" dateTime={entry.submitted}>{new Date(entry.submitted).toLocaleString()}</time>
               </div>
               {entry.name && <p className="mt-2 break-words">{entry.name}{entry.email && " · " + entry.email}</p>}
+              <p className="mt-2">Expected hourly wage {entry.hourlyRate == null ? "—" : `${entry.hourlyRate.toFixed(2)} USD/hr`}</p>
               <div className="my-4 flex flex-wrap gap-4">
                 {entry.videos.map((url, i) => <a key={url} href={url} target="_blank" rel="noopener noreferrer"
                   className="font-semibold underline underline-offset-4">Video {i + 1} ↗</a>)}
@@ -96,6 +144,7 @@ export default function EditorAdmin() {
                 <summary className="cursor-pointer">Why Forevergreen?</summary>
                 <p className="mt-3 whitespace-pre-wrap break-words">{entry.note}</p>
               </details>
+              <EditorScore key={user.uid} entry={entry} save={score => saveScore(entry.code, score)} />
             </article>)}
           </>}
       </div>

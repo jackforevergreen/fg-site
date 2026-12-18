@@ -21,10 +21,10 @@ export default function Editors() {
       const response = await fetch("/api/editor-applications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videos: data.getAll("video"), note: data.get("note"), name: data.get("name"), source: fromUpwork ? "upwork" : "direct", email: data.get("email") ?? undefined }),
+        body: JSON.stringify({ videos: data.getAll("video"), note: data.get("note"), name: data.get("name"), hourlyRate: Number(data.get("hourlyRate")), source: fromUpwork ? "upwork" : "direct", email: data.get("email") ?? undefined }),
       });
       if (response.status === 400) {
-        setError("Check your details, and enter three different http or https links.");
+        setError("Check your details, hourly rate, and three distinct video links.");
         return;
       }
       if (!response.ok) throw new Error();
@@ -88,6 +88,9 @@ export default function Editors() {
                 </label>
                 <label className="block font-semibold">Name
                   <input className={field} name="name" autoComplete="name" required maxLength={120} />
+                </label>
+                <label className="block font-semibold">What is your expected hourly wage? (USD)
+                  <input className={field} name="hourlyRate" type="number" min="0.01" step="0.01" inputMode="decimal" required />
                 </label>
                 {!fromUpwork && <label className="block font-semibold">Email
                   <input className={field} name="email" type="email" autoComplete="email" required maxLength={254} />

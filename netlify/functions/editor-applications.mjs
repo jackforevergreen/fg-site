@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -11,6 +11,7 @@ const application = z.object({
   name: z.string().trim().min(1).max(120),
 
   note: z.string().trim().min(1).max(1000),
+  hourlyRate: z.number().finite().positive(),
 }).and(z.union([
   z.object({ source: z.literal('upwork') }),
   z.object({ source: z.literal('direct').optional(), email: z.string().trim().max(254).email() }),
@@ -39,13 +40,54 @@ async function list() {
   return snapshot.docs.map(doc => doc.data());
 }
 
-export async function results(request, authenticate = verify, read = list) {
+// SHA-256 fingerprints of the three approved Google email addresses.
+const reviewerFingerprints = new Set([
+  "c99935c4da17ef5680a9a8d27ee03ab7737a9393f4bd528ffe69e9834cea6184",
+  "4a439ff7b3e271a32d82acc64a393fff7b4a83d0d6c484371332d504c5f12ad1",
+  "a076dd1354fe841c25b4cce1df681dd948a4cbcceb73a6b7c8df6cecf86b5807"
+]);
+
+const review = z.object({
+  code: z.string().regex(/^[A-F0-9]{12}$/),
+  score: z.number().int().min(1).max(10),
+});
+
+async function saveScore({ code, score }, reviewer) {
+  const ref = collection().doc(code);
+  return ref.firestore.runTransaction(async transaction => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) return false;
+    transaction.set(ref, { scores: { [reviewer]: score } }, { merge: true });
+    return true;
+  });
+}
+
+export async function results(request, authenticate = verify, read = list, write = saveScore, allowed = reviewerFingerprints) {
   const headers = { 'Cache-Control': 'private, no-store' };
   const token = /^Bearer (\S+)$/.exec(request.headers.get('Authorization') ?? '')?.[1];
   const user = token && await authenticate(token).catch(() => null);
   if (!user) return new Response(null, { status: 401, headers });
-  if (user.studioAdmin !== true) return new Response(null, { status: 403, headers });
-  return Response.json(await read(), { headers });
+  const reviewer = user.email && createHash('sha256').update(user.email.toLowerCase()).digest('hex');
+  const googleSignIn = user.firebase?.sign_in_provider === 'google.com' && user.email_verified === true;
+  if (!googleSignIn || !allowed.has(reviewer)) return new Response(null, { status: 403, headers });
+
+  try {
+    if (request.method === 'PATCH') {
+      const result = review.safeParse(await request.json().catch(() => null));
+      if (!result.success) return new Response(null, { status: 400, headers });
+      const saved = await write(result.data, reviewer);
+      return new Response(null, { status: saved ? 204 : 404, headers });
+    }
+    const entries = (await read()).map(({ scores = {}, ...entry }) => ({
+      ...entry,
+      myScore: scores[reviewer] ?? null,
+      reviewCount: [...allowed].filter(email => typeof scores[email] === 'number').length,
+    }));
+    return Response.json(entries, { headers });
+  } catch (error) {
+    console.error('Editor review request failed', error?.code ?? 'configuration or network');
+    return new Response(null, { status: 503, headers });
+  }
 }
 
 export async function handle(request, append) {
@@ -64,7 +106,7 @@ export async function handle(request, append) {
   }
 }
 
-export default request => request.method === 'GET' ? results(request) : handle(request, save);
+export default request => ['GET', 'PATCH'].includes(request.method) ? results(request) : handle(request, save);
 export const config = {
   path: '/api/editor-applications',
   rateLimit: { windowLimit: 10, windowSize: 60, aggregateBy: ['ip'] },
