@@ -4,12 +4,12 @@ import { signInWithPopup, signOut } from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 
-type Entry = { name?: string; email?: string; submitted: string; code: string; videos: string[]; note: string; hourlyRate?: number; myScore: number | null; reviewCount: number };
+type Entry = { submitted: string; code: string; videos: string[]; note: string; hourlyRate?: number; myScore: number | null; reviewCount: number };
 
 function download(entries: Entry[]) {
   const rows = [
-    ["Submitted (UTC)", "Upwork code", "Name", "Email", "Video 1", "Video 2", "Video 3", "Why Forevergreen?", "Expected hourly wage (USD)"],
-    ...entries.map(entry => [entry.submitted, entry.code, entry.name ?? "", entry.email ?? "", ...entry.videos, entry.note, entry.hourlyRate?.toFixed(2) ?? ""]),
+    ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Why Forevergreen?", "Expected hourly wage (USD)"],
+    ...entries.map(entry => [entry.submitted, entry.code, ...entry.videos, entry.note, entry.hourlyRate?.toFixed(2) ?? ""]),
   ];
   function quote(value: string) {
     const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
@@ -81,7 +81,7 @@ export default function EditorAdmin() {
     },
   });
   const entries = query.data ?? [];
-  const shown = entries.filter(entry => [entry.code, entry.name, entry.email].some(value => value?.toLowerCase().includes(search.trim().toLowerCase())));
+  const shown = entries.filter(entry => entry.code.includes(search.trim().toUpperCase()));
 
   async function saveScore(code: string, score: number) {
     if (!user) throw new Error("Sign-in required");
@@ -122,7 +122,7 @@ export default function EditorAdmin() {
             <button className="ml-3 underline" onClick={() => query.refetch()}>Retry</button>
           </div> : query.isPending ? "Loading applications…" : <>
             <div className="mb-6 flex flex-wrap items-center gap-4">
-              <input type="search" aria-label="Search name, email or code" placeholder="Search name, email or code"
+              <input type="search" aria-label="Search by Upwork code" placeholder="Search by Upwork code"
                 className="rounded-xl border p-3" value={search} onChange={event => setSearch(event.target.value)} />
               <span>{shown.length} of {entries.length}</span>
               <button className="underline" disabled={query.isFetching} onClick={() => query.refetch()}>Refresh</button>
@@ -134,7 +134,6 @@ export default function EditorAdmin() {
                 <h2 className="font-mono font-bold">{entry.code}</h2>
                 <time className="text-sm" dateTime={entry.submitted}>{new Date(entry.submitted).toLocaleString()}</time>
               </div>
-              {entry.name && <p className="mt-2 break-words">{entry.name}{entry.email && " · " + entry.email}</p>}
               <p className="mt-2">Expected hourly wage {entry.hourlyRate == null ? "—" : `${entry.hourlyRate.toFixed(2)} USD/hr`}</p>
               <div className="my-4 flex flex-wrap gap-4">
                 {entry.videos.map((url, i) => <a key={url} href={url} target="_blank" rel="noopener noreferrer"

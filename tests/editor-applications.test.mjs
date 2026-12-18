@@ -5,7 +5,7 @@ import { handle, results } from '../netlify/functions/editor-applications.mjs';
 
 const videos = [1, 2, 3].map(i => 'https://example.com/' + i);
 const request = body => new Request('https://example.org/api/editor-applications', {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: ' Alex ', hourlyRate: 25.50, email: 'alex@example.org', ...body }),
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hourlyRate: 25.50, ...body }),
 });
 
 test('only confirms after writing the matching code and the application details', async () => {
@@ -14,18 +14,17 @@ test('only confirms after writing the matching code and the application details'
   assert.equal(response.status, 201);
   assert.equal(row.code, (await response.json()).code);
   assert.deepEqual(row.videos, videos);
-  assert.equal(row.name, 'Alex');
-  assert.equal(row.email, 'alex@example.org');
+  assert.deepEqual(Object.keys(row).sort(), ['code', 'hourlyRate', 'note', 'submitted', 'videos']);
   assert.equal(row.note, "Climate stories");
   assert.equal(row.hourlyRate, 25.5);
 });
 
 test('rejects invalid submissions before writing', async () => {
   for (const body of [
-    { videos, name: ' ', note: 'Hi' },
+    { videos, note: 'Email alex@example.org' },
     { videos, hourlyRate: undefined, note: 'Hi' },
     { videos, hourlyRate: 0, note: 'Hi' },
-    { videos, email: 'invalid', note: 'Hi' },
+    { videos, note: 'Call (212) 555-0101' },
     { videos, note: ' ' },
     { videos: videos.slice(1), note: 'Hi' },
     ...[videos[1], 'javascript:alert(1)', 'https://'].map(value => ({ videos: [value, ...videos.slice(1)], note: 'Hi' })),
@@ -54,7 +53,7 @@ test('only allowlisted Google accounts can read applications', async () => {
   assert.equal((await results(req, async () => ({ ...reviewer, email_verified: false }), assert.fail, assert.fail, reviewers)).status, 403);
   assert.equal((await results(req, async () => ({ ...reviewer, email: 'stranger@example.org' }), assert.fail, assert.fail, reviewers)).status, 403);
   const response = await results(req, async () => reviewer, async () => [
-    { videos, scores: { [fingerprint(reviewer.email)]: 8, [fingerprint('other@example.org')]: 9 } },
+    { videos, name: 'Alex', email: 'alex@example.org', scores: { [fingerprint(reviewer.email)]: 8, [fingerprint('other@example.org')]: 9 } },
     { videos },
   ], assert.fail, reviewers);
   assert.deepEqual(await response.json(), [
@@ -64,12 +63,13 @@ test('only allowlisted Google accounts can read applications', async () => {
   assert.match(response.headers.get('cache-control'), /no-store/);
 });
 
-test('Upwork submissions do not collect email', async () => {
-  let saved;
-  const body = { videos, note: 'Nature', source: 'upwork', email: undefined };
-  assert.equal((await handle(request(body), row => { saved = row; })).status, 201);
-  assert.equal(saved.email, undefined);
-  assert.equal((await handle(request({ ...body, source: 'direct' }), assert.fail)).status, 400);
+test('discard contact fields from older forms on both routes', async () => {
+  for (const source of ['direct', 'upwork']) {
+    let saved;
+    const body = { videos, note: 'Nature', source, name: 'Alex', email: 'alex@example.org', phone: '5551234' };
+    assert.equal((await handle(request(body), row => { saved = row; })).status, 201);
+    assert.deepEqual(Object.keys(saved).sort(), ['code', 'hourlyRate', 'note', 'submitted', 'videos']);
+  }
 });
 
 test('only saves a valid score to the signed-in reviewer', async () => {

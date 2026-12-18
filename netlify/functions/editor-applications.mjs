@@ -5,17 +5,15 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 
 const link = z.string().trim().max(2048).url().regex(/^https?:\/\//i)
-  .transform(value => new URL(value).href);
+  .transform(value => new URL(value))
+  .refine(url => !url.username && !url.password)
+  .transform(url => url.href);
 const application = z.object({
   videos: z.array(link).length(3).refine(values => new Set(values).size === 3),
-  name: z.string().trim().min(1).max(120),
-
-  note: z.string().trim().min(1).max(1000),
+  note: z.string().trim().min(1).max(1000)
+    .refine(note => !/[^\s@]+@[^\s@]+\.[^\s@]+|(?:\d[ ().+-]*){7,}/.test(note)),
   hourlyRate: z.number().finite().positive(),
-}).and(z.union([
-  z.object({ source: z.literal('upwork') }),
-  z.object({ source: z.literal('direct').optional(), email: z.string().trim().max(254).email() }),
-]));
+});
 
 function app() {
   return getApps()[0] ?? initializeApp({
@@ -78,8 +76,8 @@ export async function results(request, authenticate = verify, read = list, write
       const saved = await write(result.data, reviewer);
       return new Response(null, { status: saved ? 204 : 404, headers });
     }
-    const entries = (await read()).map(({ scores = {}, ...entry }) => ({
-      ...entry,
+    const entries = (await read()).map(({ scores = {}, submitted, code, videos, note, hourlyRate }) => ({
+      submitted, code, videos, note, hourlyRate,
       myScore: scores[reviewer] ?? null,
       reviewCount: [...allowed].filter(email => typeof scores[email] === 'number').length,
     }));

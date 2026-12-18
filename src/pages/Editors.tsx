@@ -6,7 +6,6 @@ const examples = ["tm0dJsj9Q8M", "mLUYRsG0e0I", "7deix_AwQcQ", "z4MCf677mI0"];
 const field = "mt-2 w-full rounded-xl border border-stone-300 p-3 font-normal focus:outline-emerald-700";
 
 export default function Editors() {
-  const fromUpwork = new URLSearchParams(window.location.search).get("source") === "upwork";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [code, setCode] = useState("");
@@ -21,10 +20,10 @@ export default function Editors() {
       const response = await fetch("/api/editor-applications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videos: data.getAll("video"), note: data.get("note"), name: data.get("name"), hourlyRate: Number(data.get("hourlyRate")), source: fromUpwork ? "upwork" : "direct", email: data.get("email") ?? undefined }),
+        body: JSON.stringify({ videos: data.getAll("video"), note: data.get("note"), hourlyRate: Number(data.get("hourlyRate")) }),
       });
       if (response.status === 400) {
-        setError("Check your details, hourly rate, and three distinct video links.");
+        setError("Check your three video links, note and hourly rate. Leave out contact details.");
         return;
       }
       if (!response.ok) throw new Error();
@@ -84,22 +83,16 @@ export default function Editors() {
                   <input className={field} name="video" type="url" maxLength={2048} required placeholder="https://" />
                 </label>)}
                 <label className="block font-semibold">Why do you want to be an editor at Forevergreen?
-                  <textarea className={field} name="note" required maxLength={1000} rows={3} placeholder="A sentence or two is plenty." />
-                </label>
-                <label className="block font-semibold">Name
-                  <input className={field} name="name" autoComplete="name" required maxLength={120} />
+                  <textarea className={field} name="note" required maxLength={1000} rows={3} placeholder="One or two sentences. Please leave out contact details." />
                 </label>
                 <label className="block font-semibold">What is your expected hourly wage? (USD)
                   <input className={field} name="hourlyRate" type="number" min="0.01" step="0.01" inputMode="decimal" required />
                 </label>
-                {!fromUpwork && <label className="block font-semibold">Email
-                  <input className={field} name="email" type="email" autoComplete="email" required maxLength={254} />
-                </label>}
                 {error && <p role="alert" className="text-red-800">{error}</p>}
                 <button disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-full bg-emerald-900 p-4 font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">
                   {busy ? "Submitting…" : "Submit samples"} <ArrowRight size={18} />
                 </button>
-                <p className="text-sm">You’ll get a code to share on Upwork. If we decide to move forward, we’ll follow up on Upwork about a paid test.</p>
+                <p className="text-sm">You’ll get a code to share on Upwork. All communication stays on Upwork.</p>
               </form>
             </>}
           </section>
