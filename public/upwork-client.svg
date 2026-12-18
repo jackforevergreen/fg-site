@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 618 956" width="618" height="956">
+  <rect width="618" height="956" fill="white"/>
+  <defs>
+    <g id="verified">
+      <path fill="#70cb66" d="M0-14 5-12 10-11 11-6 14-2 12 3 12 8 7 10 4 14 0 12-5 13-8 9-13 6-12 1-13-4-9-7-7-12-3-12Z"/>
+      <path d="M-5 0-1 4 6-4" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <path id="star" fill="#e87500" stroke="#e87500" stroke-width="3" stroke-linejoin="round" d="M0-11 3-4 10-3 5 2 6 9 0 5-6 9-5 2-10-3-3-4Z"/>
+  </defs>
+  <g font-family="Arial, sans-serif" font-size="28" fill="#50596b">
+    <text x="30" y="75" font-size="40" font-weight="bold" fill="#191919" textLength="293" lengthAdjust="spacingAndGlyphs">About the client</text>
+    <path d="M354 73 356 67 382 41 Q385 38 389 42 Q392 45 388 49 L363 74 356 76 Q353 77 354 73 M377 46 384 53" stroke="#191919" stroke-width="3" fill="none"/>
+    <use href="#verified" x="42" y="140"/><use href="#verified" x="42" y="204"/>
+    <g font-size="24" font-weight="bold">
+      <text x="66" y="149" textLength="285" lengthAdjust="spacingAndGlyphs">Payment method verified</text>
+      <text x="66" y="213" textLength="259" lengthAdjust="spacingAndGlyphs">Phone number verified</text>
+    </g>
+    <use href="#star" x="42" y="249"/><use href="#star" x="74" y="249"/><use href="#star" x="106" y="249"/><use href="#star" x="138" y="249"/><use href="#star" x="170" y="249"/>
+    <text x="202" y="258" font-weight="bold">5.0</text>
+    <text x="30" y="298">5.00 of 23 reviews</text>
+    <text x="30" y="370" font-weight="bold">USA</text>
+    <text x="30" y="410">Telford 4:37 PM</text>
+    <text x="30" y="482" font-weight="bold">26 jobs posted</text>
+    <text x="30" y="522">81% hire rate, 1 open job</text>
+    <text x="30" y="594" font-weight="bold">$25K total spent</text>
+    <text x="30" y="634">46 hires, 7 active</text>
+    <text x="30" y="706" font-weight="bold" textLength="387" lengthAdjust="spacingAndGlyphs">$6.67/hr avg hourly rate paid</text>
+    <text x="30" y="746">3,606 hours</text>
+    <text x="30" y="818" font-weight="bold" textLength="301" lengthAdjust="spacingAndGlyphs">Media &amp; Entertainment</text>
+    <text x="30" y="858">Large company (100-1,000 people)</text>
+    <text x="30" y="930" font-size="24">Member since Oct 22, 2023</text>
+  </g>
+</svg>

@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { ArrowRight, BadgeCheck, Play } from "lucide-react";
+import { ArrowRight, Play } from "lucide-react";
 import logo from "@/assets/logo.png";
 
 const examples = ["tm0dJsj9Q8M", "mLUYRsG0e0I", "7deix_AwQcQ", "z4MCf677mI0"];
@@ -66,20 +66,9 @@ export default function Editors() {
           </section>
           <section className="lg:col-start-1 lg:row-start-2">
             <h2 className="mb-5 text-2xl font-semibold">Our Upwork profile</h2>
-            <div className="space-y-4 text-[#50596b]">
-              <h3 className="text-2xl font-semibold text-neutral-900">About the client</h3>
-              {["Payment method verified", "Phone number verified"].map(label =>
-                <p key={label} className="flex items-center gap-2 font-semibold">
-                  <BadgeCheck className="fill-green-500 text-white" />{label}
-                </p>)}
-              <p><span className="tracking-widest text-amber-600">★★★★★</span> <strong>5.0</strong><br />5.00 of 23 reviews</p>
-              <p><strong>USA</strong><br />Telford</p>
-              <p><strong>26 jobs posted</strong><br />81% hire rate, 1 open job</p>
-              <p><strong>$25K total spent</strong><br />46 hires, 7 active</p>
-              <p><strong>$6.67/hr avg hourly rate paid</strong><br />3,606 hours</p>
-              <p><strong>Media &amp; Entertainment</strong><br />Large company (100–1,000 people)</p>
-              <p className="text-sm">Member since Oct 22, 2023</p>
-            </div>
+            <img src="/upwork-client.svg" width="618" height="956" loading="lazy"
+              className="-ml-4 w-full max-w-[350px]"
+              alt="Forevergreen on Upwork. Verified payment and phone, 5.0 from 23 reviews, 46 hires and $25K spent." />
           </section>
           <section className="rounded-3xl border border-stone-200 bg-white p-6 shadow-sm md:p-9 lg:col-start-2 lg:row-start-1 lg:row-span-2">
             {code ? <div role="status">
