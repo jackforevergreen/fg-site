@@ -8,6 +8,8 @@ const link = z.string().trim().max(2048).url().regex(/^https?:\/\//i)
   .transform(value => new URL(value).href);
 const application = z.object({
   videos: z.array(link).length(3).refine(values => new Set(values).size === 3),
+  name: z.string().trim().min(1).max(120),
+  email: z.string().trim().max(254).email(),
   note: z.string().trim().min(1).max(1000),
 });
 

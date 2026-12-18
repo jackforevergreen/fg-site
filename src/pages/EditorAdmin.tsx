@@ -4,12 +4,12 @@ import { signInWithPopup, signOut } from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 
-type Entry = { submitted: string; code: string; videos: string[]; note: string };
+type Entry = { name?: string; email?: string; submitted: string; code: string; videos: string[]; note: string };
 
 function download(entries: Entry[]) {
   const rows = [
-    ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Why Forevergreen?"],
-    ...entries.map(entry => [entry.submitted, entry.code, ...entry.videos, entry.note]),
+    ["Submitted (UTC)", "Upwork code", "Name", "Email", "Video 1", "Video 2", "Video 3", "Why Forevergreen?"],
+    ...entries.map(entry => [entry.submitted, entry.code, entry.name ?? "", entry.email ?? "", ...entry.videos, entry.note]),
   ];
   function quote(value: string) {
     const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
@@ -46,7 +46,7 @@ export default function EditorAdmin() {
     },
   });
   const entries = query.data ?? [];
-  const shown = entries.filter(entry => entry.code.includes(search.trim().toUpperCase()));
+  const shown = entries.filter(entry => [entry.code, entry.name, entry.email].some(value => value?.toLowerCase().includes(search.trim().toLowerCase())));
 
   async function session() {
     setFailed(false);
@@ -75,18 +75,19 @@ export default function EditorAdmin() {
             <button className="ml-3 underline" onClick={() => query.refetch()}>Retry</button>
           </div> : query.isPending ? "Loading applications…" : <>
             <div className="mb-6 flex flex-wrap items-center gap-4">
-              <input type="search" aria-label="Find by Upwork code" placeholder="Find by Upwork code"
+              <input type="search" aria-label="Search name, email or code" placeholder="Search name, email or code"
                 className="rounded-xl border p-3" value={search} onChange={event => setSearch(event.target.value)} />
               <span>{shown.length} of {entries.length}</span>
               <button className="underline" disabled={query.isFetching} onClick={() => query.refetch()}>Refresh</button>
               <button className={button} disabled={!entries.length} onClick={() => download(entries)}>Download all CSV</button>
             </div>
-            {!shown.length && <p>{entries.length ? "No matching codes." : "No applications yet."}</p>}
+            {!shown.length && <p>{entries.length ? "No matching applications." : "No applications yet."}</p>}
             {shown.map(entry => <article key={entry.code} className="mb-4 rounded-2xl bg-white p-6 shadow-sm">
               <div className="flex flex-wrap justify-between gap-2">
                 <h2 className="font-mono font-bold">{entry.code}</h2>
                 <time className="text-sm" dateTime={entry.submitted}>{new Date(entry.submitted).toLocaleString()}</time>
               </div>
+              {entry.name && <p className="mt-2 break-words">{entry.name} · {entry.email}</p>}
               <div className="my-4 flex flex-wrap gap-4">
                 {entry.videos.map((url, i) => <a key={url} href={url} target="_blank" rel="noopener noreferrer"
                   className="font-semibold underline underline-offset-4">Video {i + 1} ↗</a>)}

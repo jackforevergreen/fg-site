@@ -4,7 +4,7 @@ import { handle, results } from '../netlify/functions/editor-applications.mjs';
 
 const videos = [1, 2, 3].map(i => 'https://example.com/' + i);
 const request = body => new Request('https://example.org/api/editor-applications', {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: ' Alex ', email: 'alex@example.org', ...body }),
 });
 
 test('only confirms after writing the matching code and all four fields', async () => {
@@ -13,11 +13,15 @@ test('only confirms after writing the matching code and all four fields', async 
   assert.equal(response.status, 201);
   assert.equal(row.code, (await response.json()).code);
   assert.deepEqual(row.videos, videos);
+  assert.equal(row.name, 'Alex');
+  assert.equal(row.email, 'alex@example.org');
   assert.equal(row.note, "Climate stories");
 });
 
 test('rejects invalid submissions before writing', async () => {
   for (const body of [
+    { videos, name: ' ', note: 'Hi' },
+    { videos, email: 'invalid', note: 'Hi' },
     { videos, note: ' ' },
     { videos: videos.slice(1), note: 'Hi' },
     ...[videos[1], 'javascript:alert(1)', 'https://'].map(value => ({ videos: [value, ...videos.slice(1)], note: 'Hi' })),
