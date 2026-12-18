@@ -6,6 +6,7 @@ const examples = ["tm0dJsj9Q8M", "mLUYRsG0e0I", "7deix_AwQcQ", "z4MCf677mI0"];
 const field = "mt-2 w-full rounded-xl border border-stone-300 p-3 font-normal focus:outline-emerald-700";
 
 export default function Editors() {
+  const fromUpwork = new URLSearchParams(window.location.search).get("source") === "upwork";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [code, setCode] = useState("");
@@ -20,10 +21,10 @@ export default function Editors() {
       const response = await fetch("/api/editor-applications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videos: data.getAll("video"), note: data.get("note"), name: data.get("name"), email: data.get("email") }),
+        body: JSON.stringify({ videos: data.getAll("video"), note: data.get("note"), name: data.get("name"), source: fromUpwork ? "upwork" : "direct", email: data.get("email") ?? undefined }),
       });
       if (response.status === 400) {
-        setError("Check your name, email and note, and enter three different http or https links.");
+        setError("Check your details, and enter three different http or https links.");
         return;
       }
       if (!response.ok) throw new Error();
@@ -88,9 +89,9 @@ export default function Editors() {
                 <label className="block font-semibold">Name
                   <input className={field} name="name" autoComplete="name" required maxLength={120} />
                 </label>
-                <label className="block font-semibold">Email
+                {!fromUpwork && <label className="block font-semibold">Email
                   <input className={field} name="email" type="email" autoComplete="email" required maxLength={254} />
-                </label>
+                </label>}
                 {error && <p role="alert" className="text-red-800">{error}</p>}
                 <button disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-full bg-emerald-900 p-4 font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">
                   {busy ? "Submitting…" : "Submit samples"} <ArrowRight size={18} />

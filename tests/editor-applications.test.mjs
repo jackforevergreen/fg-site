@@ -42,3 +42,11 @@ test('only verified Studio admins can read applications', async () => {
   assert.deepEqual(await response.json(), [{ videos }]);
   assert.match(response.headers.get('cache-control'), /no-store/);
 });
+
+test('Upwork submissions do not collect email', async () => {
+  let saved;
+  const body = { videos, note: 'Nature', source: 'upwork', email: undefined };
+  assert.equal((await handle(request(body), row => { saved = row; })).status, 201);
+  assert.equal(saved.email, undefined);
+  assert.equal((await handle(request({ ...body, source: 'direct' }), assert.fail)).status, 400);
+});

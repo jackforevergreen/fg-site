@@ -87,7 +87,7 @@ export default function EditorAdmin() {
                 <h2 className="font-mono font-bold">{entry.code}</h2>
                 <time className="text-sm" dateTime={entry.submitted}>{new Date(entry.submitted).toLocaleString()}</time>
               </div>
-              {entry.name && <p className="mt-2 break-words">{entry.name} · {entry.email}</p>}
+              {entry.name && <p className="mt-2 break-words">{entry.name}{entry.email && " · " + entry.email}</p>}
               <div className="my-4 flex flex-wrap gap-4">
                 {entry.videos.map((url, i) => <a key={url} href={url} target="_blank" rel="noopener noreferrer"
                   className="font-semibold underline underline-offset-4">Video {i + 1} ↗</a>)}

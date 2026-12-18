@@ -9,9 +9,12 @@ const link = z.string().trim().max(2048).url().regex(/^https?:\/\//i)
 const application = z.object({
   videos: z.array(link).length(3).refine(values => new Set(values).size === 3),
   name: z.string().trim().min(1).max(120),
-  email: z.string().trim().max(254).email(),
+
   note: z.string().trim().min(1).max(1000),
-});
+}).and(z.union([
+  z.object({ source: z.literal('upwork') }),
+  z.object({ source: z.literal('direct').optional(), email: z.string().trim().max(254).email() }),
+]));
 
 function app() {
   return getApps()[0] ?? initializeApp({
