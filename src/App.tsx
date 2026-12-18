@@ -20,6 +20,7 @@ import Flightadv2 from "./pages/flightadv2";
 import Flights from "./pages/Flights";
 import Index from "./pages/Index";
 import Learn from "./pages/Learn";
+import Editors from "./pages/Editors";
 import NotFound from "./pages/NotFound";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
 import Profile from "./pages/Profile";
@@ -55,6 +56,7 @@ const App = () => (
               {/* Blog Routes */}
               {blogRoutes}
               <Route path="/about" element={<About />} />
+              <Route path="/editors" element={<Editors />} />
               <Route path="/carbon-calculator" element={<CarbonCalculator />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/certificates" element={<Certificates />} />
