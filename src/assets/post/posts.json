@@ -3,6 +3,16 @@
   "description": "We believe in creating a community where sustainability is accessible for everyone. We are building the future of our planet, one tree at a time.",
   "posts": [
     {
+      "id": "theriseofusselfstorage",
+      "title": "The Rise of US Self Storage",
+      "description": "America has over 50,000 self-storage facilities. How self-storage grew from a few Texas garages into a booming business, and why Americans keep running out of room.",
+      "link": "https://www.forevergreen.earth/post/the-rise-of-us-self-storage",
+      "slug": "the-rise-of-us-self-storage",
+      "pubDate": "2026-12-21T12:00:00.000Z",
+      "imageUrl": "/post/the-rise-of-us-self-storage/thumbnail.jpg",
+      "author": "Forevergreen"
+    },
+    {
       "id": "whatmrbeastdiscoveredaboutthechocolateindustry",
       "title": "What MrBeast Discovered About the Chocolate Industry",
       "description": "MrBeast started Feastables in 2022, then found child labor deep in the cocoa supply chain. Here's how it happened and what he's doing about it.",
