@@ -75,7 +75,26 @@ const manual = application.extend({
   hourlyRate: application.shape.hourlyRate.optional(),
 });
 
-const imports = z.array(manual.extend({ label: z.string().trim().min(1).max(120) })).min(1).max(50);
+const imports = z.array(z.object({
+  label: z.string().trim().min(1).max(120),
+  videos: z.array(link.nullable()).min(1).max(5),
+  hourlyRate: application.shape.hourlyRate.nullish(),
+  note: z.string().trim().max(5000).refine(value =>
+    !/[^\s@]+@[^\s@]+\.[^\s@]+|(?:\d[ ().+-]*){7,}/.test(value.replace(/https?:\/\/\S+/gi, '')),
+    'Remove contact details').optional().default('Added by a reviewer'),
+})).min(1).max(50);
+
+function importErrors(rows, issues) {
+  return issues.map(({ path, message }) => {
+    const [i, field, index] = path;
+    if (i === undefined) return 'Choose a JSON array of 1–50 editors.';
+    const label = typeof rows[i]?.label === 'string' ? rows[i].label.slice(0, 120) : 'Unknown applicant';
+    const where = index === undefined ? field || 'entry' : 'Video ' + (index + 1);
+    const reason = index !== undefined ? 'Use an HTTP or HTTPS link without credentials, or null for a missing sample.' :
+      field === 'hourlyRate' ? 'Use a positive number or null.' : message;
+    return 'Row ' + (i + 1) + ' (' + label + ') · ' + where + ' — ' + reason;
+  });
+}
 function sampleKey(value) {
   const url = new URL(value);
   const host = url.hostname.replace(/^www\./, '');
@@ -141,22 +160,36 @@ export async function results(request, authenticate = verify, read = list, write
       if (body?.action === 'import') {
         if (!manager) return deny();
         const parsed = imports.safeParse(body.rows);
-        if (!parsed.success) return new Response(null, { status: 400, headers });
-        const known = new Set((await read()).flatMap(row => row.videos.map(sampleKey)));
+        if (!parsed.success) return Response.json({ errors: importErrors(body.rows, parsed.error.issues) }, { status: 400, headers });
+        const existing = await read();
+        const known = new Map();
+        const identity = (label, keys) => JSON.stringify([label.trim().toLowerCase(), [...new Set(keys)].sort()]);
+        const seen = new Set();
+        const remember = (row, keys) => {
+          seen.add(identity(row.label || '', keys));
+          for (const key of keys) known.set(key, row.label || row.code);
+        };
+        for (const row of existing) remember(row, row.videos.filter(Boolean).map(sampleKey));
         const additions = [];
         const skipped = [];
+        const warnings = [];
         for (const row of parsed.data) {
-          const keys = row.videos.map(sampleKey);
-          if (keys.some(key => known.has(key))) {
+          const keys = row.videos.filter(Boolean).map(sampleKey);
+          const id = identity(row.label, keys);
+          if (seen.has(id) || (keys.length && seen.has(identity('', keys)))) {
             skipped.push(row.label);
             continue;
           }
-          keys.forEach(key => known.add(key));
-          const code = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex').slice(0, 12).toUpperCase();
+          const overlaps = [...new Set(keys.filter(key => known.has(key)).map(key => known.get(key)))];
+          if (overlaps.length) warnings.push(row.label + ' shares samples with ' + overlaps.join(', '));
+          if (new Set(keys).size < keys.length) warnings.push(row.label + ' has repeated links.');
+          if (keys.length < row.videos.length) warnings.push(row.label + ' has missing samples.');
+          remember(row, keys);
+          const code = createHash('sha256').update(id).digest('hex').slice(0, 12).toUpperCase();
           additions.push({ ...row, code, submitted: new Date().toISOString() });
         }
         if (additions.length) await store.importRows(additions);
-        return Response.json({ added: additions.length, skipped }, { headers });
+        return Response.json({ added: additions.length, skipped, warnings }, { headers });
       }
       if (body?.action === 'add') {
         const parsed = manual.safeParse(body);

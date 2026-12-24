@@ -158,7 +158,7 @@ test('manager import keeps five links and skips existing samples', async () => {
     { ...emptyTeam, importRows: async batch => saved.push(...batch) })).json();
   assert.equal((await run()).added, 1);
   assert.equal(saved[0].videos.length, 5);
-  assert.deepEqual(await run(), { added: 0, skipped: ['A'] });
+  assert.deepEqual(await run(), { added: 0, skipped: ['A'], warnings: [] });
 });
 
 test('one no shot ends review, clears the shortlist and sorts the entry last for everyone', async () => {
@@ -185,4 +185,27 @@ test('one no shot ends review, clears the shortlist and sorts the entry last for
   assert.equal(out.noShot, true);
   assert.equal(out.myScore, 9);
   assert.equal(out.rejectedBy, undefined);
+});
+
+test('import keeps partial and shared samples, reports invalid fields and skips repeat uploads', async () => {
+  const saved = [];
+  const run = rows => results(new Request(reviewUrl, { method: 'PATCH', headers: { Authorization: 'Bearer x' },
+    body: JSON.stringify({ action: 'import', rows }) }), async () => reviewer, async () => saved, assert.fail, reviewers,
+    { ...emptyTeam, importRows: async batch => saved.push(...batch) });
+  const rows = [
+    { label: 'A', videos: [null, videos[0], null], hourlyRate: null, note: 'See https://example.com/8650419' },
+    { label: 'B', videos: [videos[0], videos[0]] },
+    { label: 'C', videos: [null, null, null] },
+  ];
+  const invalid = await run([...rows, { label: 'D', videos: ['bad'], hourlyRate: -1 }]);
+  assert.equal(invalid.status, 400);
+  const { errors } = await invalid.json();
+  assert.match(errors.join(' '), /Row 4 \(D\).*Video 1.*hourlyRate/);
+  assert.equal(saved.length, 0);
+  const result = await (await run(rows)).json();
+  assert.equal(result.added, 3);
+  assert.equal(result.warnings.length, 4);
+  assert.deepEqual(saved[0].videos, rows[0].videos);
+  assert.equal(saved[0].hourlyRate, null);
+  assert.equal((await (await run(rows)).json()).added, 0);
 });

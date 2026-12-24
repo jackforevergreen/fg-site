@@ -1,17 +1,22 @@
-import { Fragment, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { signInWithPopup, signOut } from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 
-type Entry = { label?: string; submitted: string; code: string; videos: string[]; note: string; hourlyRate?: number; myScore: number | null; reviewCount: number;
+type Entry = { label?: string; submitted: string; code: string; videos: (string | null)[]; note: string; hourlyRate?: number | null; myScore: number | null; reviewCount: number;
   noShot: boolean; myComment: string; shortlisted: boolean; peers: { name: string; score: number; comment: string }[];
 };
 type Change = { action: "noShot" } | { score: number; comment: string } | { action: "shortlist"; shortlisted: boolean };
 
+function average(entry: Entry) {
+  if (!entry.myScore) return 0;
+  return (entry.myScore + entry.peers.reduce((sum, peer) => sum + peer.score, 0)) / (1 + entry.peers.length);
+}
+
 function download(entries: Entry[]) {
   const rows = [
-    ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Video 4", "Video 5", "Note", "Expected hourly wage (USD)", "Editor", "Work trial shortlist", "No shot"],
+    ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Video 4", "Video 5", "Note", "Expected hourly wage (USD)", "Editor", "Golden Ticket", "No shot"],
     ...entries.map(entry => [entry.submitted, entry.code, ...[0, 1, 2, 3, 4].map(i => entry.videos[i] ?? ""), entry.note, entry.hourlyRate?.toFixed(2) ?? "", entry.label ?? "", entry.shortlisted ? "Yes" : "No", entry.noShot ? "Yes" : "No"]),
   ];
   function quote(value: string) {
@@ -46,7 +51,7 @@ function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => 
         setSelected(undefined);
         setDraft(undefined);
         setMessage("Review saved.");
-      } else if ("shortlisted" in change) setMessage(change.shortlisted ? "Added to the work trial shortlist." : "Removed from the shortlist.");
+      } else if ("shortlisted" in change) setMessage(change.shortlisted ? "Golden Ticket awarded." : "Returned to the review queue.");
     } catch {
       setMessage("Couldn’t save the change. Please try again.");
     } finally {
@@ -65,9 +70,9 @@ function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => 
         </select>
       </label>
       <button disabled={saving} aria-pressed={entry.shortlisted}
-        className="rounded-full border border-emerald-800 px-4 py-2 font-semibold aria-pressed:bg-emerald-100"
+        className="rounded-full border border-amber-500 bg-amber-50 px-4 py-2 font-semibold text-amber-950 aria-pressed:bg-amber-200"
         onClick={() => submit({ action: "shortlist", shortlisted: !entry.shortlisted })}>
-        {entry.shortlisted ? "Shortlisted for work trial · Remove" : "Shortlist for work trial"}
+        {entry.shortlisted ? "Remove Golden Ticket" : "Give Golden Ticket"}
       </button>
     </div>
     <label className="block">Your comment (optional)
@@ -97,7 +102,7 @@ function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => 
     {!entry.noShot && <button disabled={saving}
       className="rounded-full border border-red-300 px-5 py-2 font-semibold text-red-800 hover:bg-red-50"
       onClick={() => {
-        if (window.confirm(`Mark ${entry.label || entry.code} as No shot? This ends review for everyone and removes them from the work trial shortlist. Unsaved edits will be lost.`)) {
+        if (window.confirm(`Mark ${entry.label || entry.code} as No shot? This ends review for everyone and removes them from Golden Ticket. Unsaved edits will be lost.`)) {
           submit({ action: "noShot" });
         }
       }}>No shot</button>}
@@ -115,6 +120,14 @@ function TrackerTools({ manager, refresh }: { manager: boolean; refresh: () => P
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    if (!response.ok && body && "action" in body && body.action === "import") {
+      const details = await response.json().catch(() => null);
+      if (Array.isArray(details?.errors)) throw new Error(["No entries imported.", ...details.errors].join("\n"));
+      if (response.status === 401) throw new Error("Sign in again before importing.");
+      if (response.status === 403) throw new Error("Only managers can import editors.");
+      if (response.status === 429) throw new Error("Too many requests. Wait one minute and retry.");
+      throw new Error(`Import failed (HTTP ${response.status}). Refresh the list before retrying.`);
+    }
     if (!response.ok) throw new Error(response.status === 409 ? "That account is already a manager." :
       response.status === 400 ? "Check the fields. Use distinct video links and leave out contact details." : "Couldn’t complete the request. Check your access and try again.");
     return response;
@@ -162,12 +175,13 @@ function TrackerTools({ manager, refresh }: { manager: boolean; refresh: () => P
     try {
       const rows = JSON.parse(await file.text());
       if (!Array.isArray(rows) || !rows.length || rows.length > 50) throw new Error("Choose a file with 1–50 editors.");
-      if (!window.confirm(`Import ${rows.length} editors? Entries with matching sample links will be skipped.`)) return;
-      const { added, skipped } = await (await request({ action: "import", rows })).json();
-      setMessage(`Added ${added} editors.` + (skipped.length ? " Already matched " + skipped.join(", ") : ""));
+      if (!window.confirm(`Import ${rows.length} editors? Repeat imports are skipped. Shared links between applicants will be flagged.`)) return;
+      const { added, skipped, warnings = [] } = await (await request({ action: "import", rows })).json();
+      setMessage(`Added ${added} editors.` + (skipped.length ? " Already matched " + skipped.join(", ") : "") + warnings.map((item: string) => "\n" + item).join(""));
       await refresh();
-    } catch {
-      setMessage("Couldn’t confirm the import. Refresh and check your file before retrying.");
+    } catch (error) {
+      setMessage(error instanceof SyntaxError ? "Invalid JSON. " + error.message :
+        error instanceof Error ? error.message : "Couldn’t read the file. Check the file and try again.");
     } finally {
       setBusy(false);
     }
@@ -214,7 +228,7 @@ function TrackerTools({ manager, refresh }: { manager: boolean; refresh: () => P
           <button disabled={busy} className="text-red-800 underline" onClick={() => update("revoke", undefined, email)}>Remove access</button>
         </div>)}
     </div>}
-    {message && <p role="status" className="mt-3 font-semibold">{message}</p>}
+    {message && <p role="status" className="mt-3 whitespace-pre-wrap break-words font-semibold">{message}</p>}
   </section>;
 }
 
@@ -239,10 +253,20 @@ export default function EditorAdmin() {
     },
   });
   const entries = query.data?.entries ?? [];
-  const [trials, setTrials] = useState(false);
-  const shown = entries.filter(entry => (!trials || entry.shortlisted) && [entry.code, entry.label].some(value => value?.toUpperCase().includes(search.trim().toUpperCase())));
-
-  const outCount = shown.filter(entry => entry.noShot).length;
+  const [filter, setFilter] = useState("All");
+  const matches = entries.filter(entry => [entry.code, entry.label].some(value =>
+    value?.toUpperCase().includes(search.trim().toUpperCase())));
+  const active = matches.filter(entry => !entry.noShot && !entry.shortlisted);
+  const groups = [
+    { title: "Golden Ticket", description: "Ready for a paid work trial", color: "bg-amber-100 text-amber-950",
+      rows: matches.filter(entry => entry.shortlisted && !entry.noShot) },
+    { title: "Needs your rating", description: "Rate these editors to see team feedback", color: "bg-sky-100 text-sky-950",
+      rows: active.filter(entry => !entry.myScore) },
+    { title: "Ranked", description: "Highest average score first", color: "bg-emerald-100 text-emerald-950",
+      rows: active.filter(entry => entry.myScore).sort((a, b) => average(b) - average(a) || b.reviewCount - a.reviewCount) },
+    { title: "No shot", description: "Out of consideration", color: "bg-red-100 text-red-950",
+      rows: matches.filter(entry => entry.noShot) },
+  ];
 
   async function saveReview(code: string, change: Change) {
     if (!user) throw new Error("Sign-in required");
@@ -282,35 +306,48 @@ export default function EditorAdmin() {
             {query.error.message === "forbidden" ? "This account doesn’t have editor reviewer access." : "Couldn’t load applications."}
             <button className="ml-3 underline" onClick={() => query.refetch()}>Retry</button>
           </div> : query.isPending ? "Loading applications…" : <>
-            <TrackerTools key={user.uid} manager={query.data.manager} refresh={() => { setSearch(""); return query.refetch(); }} />
+            <TrackerTools key={user.uid} manager={query.data.manager} refresh={() => { setSearch(""); setFilter("All"); return query.refetch(); }} />
             <div className="mb-6 flex flex-wrap items-center gap-4">
               <input type="search" aria-label="Search name or code" placeholder="Search name or code"
                 className="rounded-xl border p-3" value={search} onChange={event => setSearch(event.target.value)} />
-              <label><input type="checkbox" checked={trials} onChange={event => setTrials(event.target.checked)} /> Work trial shortlist ({entries.filter(entry => entry.shortlisted).length})</label>
-              <span>{shown.length} of {entries.length}</span>
               <button className="underline" disabled={query.isFetching} onClick={() => query.refetch()}>Refresh</button>
               <button className={button} disabled={!entries.length} onClick={() => download(entries)}>Download all CSV</button>
             </div>
-            {!shown.length && <p>{entries.length ? "No matching applications." : "No applications yet."}</p>}
-            {shown.map((entry, index) => <Fragment key={entry.code}>
-              {entry.noShot && !shown[index - 1]?.noShot &&
-                <h2 className="mb-4 mt-10 border-t pt-6 text-2xl font-bold text-red-900">No shot ({outCount})</h2>}
-              <article className="mb-4 rounded-2xl bg-white p-6 shadow-sm">
+            <nav aria-label="Filter editors" className="mb-6 flex flex-wrap gap-2">
+              {[{ title: "All", rows: matches, color: "bg-white" }, ...groups].map(group =>
+                <button key={group.title} onClick={() => setFilter(group.title)} aria-pressed={filter === group.title}
+                  className={group.color + " rounded-full px-4 py-2 text-sm font-semibold aria-pressed:ring-2 aria-pressed:ring-emerald-900"}>
+                  {group.title} ({group.rows.length})
+                </button>)}
+            </nav>
+            {groups.filter(group => filter === "All" || filter === group.title).map(group =>
+              <section key={group.title} className="mb-8">
+              <header className={group.color + " mb-4 rounded-xl px-5 py-3"}>
+                <h2 className="text-xl font-bold">{group.title} ({group.rows.length})</h2>
+                <p className="text-sm">{group.description}</p>
+              </header>
+              {!group.rows.length && <p className="px-5 text-sm">No editors in this group.</p>}
+              {group.rows.map((entry, index) =>
+              <article key={entry.code} className="mb-4 rounded-2xl bg-white p-6 shadow-sm">
+              {group.title === "Ranked" && <p className="mb-2 font-semibold text-emerald-800">
+                #{index + 1} · {average(entry).toFixed(1)}/10 · {entry.reviewCount} {entry.reviewCount === 1 ? "review" : "reviews"}
+              </p>}
               <div className="flex flex-wrap justify-between gap-2">
                 <h2 className="font-bold">{entry.label && entry.label + " · "}<span className="font-mono">{entry.code}</span></h2>
                 <time className="text-sm" dateTime={entry.submitted}>{new Date(entry.submitted).toLocaleString()}</time>
               </div>
               <p className="mt-2">Expected hourly wage {entry.hourlyRate == null ? "—" : `${entry.hourlyRate.toFixed(2)} USD/hr`}</p>
               <div className="my-4 flex flex-wrap gap-4">
-                {entry.videos.map((url, i) => <a key={url} href={url} target="_blank" rel="noopener noreferrer"
-                  className="font-semibold underline underline-offset-4">Video {i + 1} ↗</a>)}
+                {entry.videos.map((url, i) => url ? <a key={i} href={url} target="_blank" rel="noopener noreferrer"
+                  className="font-semibold underline underline-offset-4">Video {i + 1} ↗</a> : <span key={i} className="text-stone-500">Video {i + 1} missing</span>)}
               </div>
               <details>
                 <summary className="cursor-pointer">Application note</summary>
                 <p className="mt-3 whitespace-pre-wrap break-words">{entry.note}</p>
               </details>
               <EditorScore key={user.uid} entry={entry} save={change => saveReview(entry.code, change)} />
-            </article></Fragment>)}
+            </article>)}
+              </section>)}
           </>}
       </div>
     </main>
