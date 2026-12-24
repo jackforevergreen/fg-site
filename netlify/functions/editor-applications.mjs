@@ -58,28 +58,58 @@ const access = {
     else await ref.delete();
   },
   save,
+  async importRows(rows) {
+    const ref = collection();
+    const batch = ref.firestore.batch();
+    for (const row of rows) batch.create(ref.doc(row.code), row);
+    await batch.commit();
+  },
 };
 const membership = z.object({
   action: z.enum(['grant', 'revoke']),
   email: z.string().trim().max(254).email().toLowerCase(),
 });
 const manual = application.extend({
-  videos: z.array(link).min(1).max(3).refine(values => new Set(values).size === values.length),
+  videos: z.array(link).min(1).max(5).refine(values => new Set(values).size === values.length),
   note: application.shape.note.optional().default('Added by a reviewer'),
   hourlyRate: application.shape.hourlyRate.optional(),
 });
 
+const imports = z.array(manual.extend({ label: z.string().trim().min(1).max(120) })).min(1).max(50);
+function sampleKey(value) {
+  const url = new URL(value);
+  const host = url.hostname.replace(/^www\./, '');
+  if (host === 'youtu.be') return 'yt:' + url.pathname.slice(1);
+  if (host === 'youtube.com' && url.searchParams.has('v')) return 'yt:' + url.searchParams.get('v');
+  if (host === 'drive.google.com') return host + url.pathname;
+  return url.href;
+}
+
 const review = z.object({
   code: z.string().regex(/^[A-F0-9]{12}$/),
   score: z.number().int().min(1).max(10),
+  comment: z.string().trim().max(2000).optional(),
 });
 
-async function saveScore({ code, score }, reviewer) {
+const shortlist = review.pick({ code: true }).extend({
+  action: z.literal('shortlist'),
+  shortlisted: z.boolean(),
+});
+
+async function saveScore({ code, score, comment, shortlisted }, reviewer, name) {
   const ref = collection().doc(code);
   return ref.firestore.runTransaction(async transaction => {
     const snapshot = await transaction.get(ref);
     if (!snapshot.exists) return false;
-    transaction.set(ref, { scores: { [reviewer]: score } }, { merge: true });
+    if (shortlisted !== undefined) {
+      transaction.update(ref, { shortlisted });
+    } else {
+      transaction.set(ref, {
+        scores: { [reviewer]: score },
+        reviewerNames: { [reviewer]: name },
+        ...(comment !== undefined && { comments: { [reviewer]: comment } }),
+      }, { merge: true });
+    }
     return true;
   });
 }
@@ -103,6 +133,26 @@ export async function results(request, authenticate = verify, read = list, write
     }
     if (request.method === 'PATCH') {
       const body = await request.json().catch(() => null);
+      if (body?.action === 'import') {
+        if (!manager) return deny();
+        const parsed = imports.safeParse(body.rows);
+        if (!parsed.success) return new Response(null, { status: 400, headers });
+        const known = new Set((await read()).flatMap(row => row.videos.map(sampleKey)));
+        const additions = [];
+        const skipped = [];
+        for (const row of parsed.data) {
+          const keys = row.videos.map(sampleKey);
+          if (keys.some(key => known.has(key))) {
+            skipped.push(row.label);
+            continue;
+          }
+          keys.forEach(key => known.add(key));
+          const code = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex').slice(0, 12).toUpperCase();
+          additions.push({ ...row, code, submitted: new Date().toISOString() });
+        }
+        if (additions.length) await store.importRows(additions);
+        return Response.json({ added: additions.length, skipped }, { headers });
+      }
       if (body?.action === 'add') {
         const parsed = manual.safeParse(body);
         if (!parsed.success) return new Response(null, { status: 400, headers });
@@ -110,7 +160,7 @@ export async function results(request, authenticate = verify, read = list, write
         await store.save({ ...parsed.data, submitted: new Date().toISOString(), code });
         return Response.json({ code }, { status: 201, headers });
       }
-      if (body?.action) {
+      if (body?.action && body.action !== 'shortlist') {
         if (!manager) return deny();
         const parsed = membership.safeParse(body);
         if (!parsed.success) return new Response(null, { status: 400, headers });
@@ -119,16 +169,30 @@ export async function results(request, authenticate = verify, read = list, write
         await store.change(email, action === 'grant');
         return new Response(null, { status: 204, headers });
       }
-      const result = review.safeParse(body);
+      const result = (body?.action === 'shortlist' ? shortlist : review).safeParse(body);
       if (!result.success) return new Response(null, { status: 400, headers });
-      const saved = await write(result.data, reviewer);
+      const saved = await write(result.data, reviewer, user.name?.trim() || user.email.split('@')[0]);
       return new Response(null, { status: saved ? 204 : 404, headers });
     }
-    const entries = (await read()).map(({ scores = {}, submitted, code, videos, note, hourlyRate }) => ({
-      submitted, code, videos, note, hourlyRate,
-      myScore: scores[reviewer] ?? null,
-      reviewCount: [...reviewers].filter(email => typeof scores[email] === 'number').length,
-    }));
+    const rows = await read();
+    const names = new Map();
+    for (const row of rows) {
+      for (const [id, name] of Object.entries(row.reviewerNames ?? {})) names.set(id, name);
+    }
+    const entries = rows.map(({ scores = {}, comments = {}, submitted, code, label, videos, note, hourlyRate, shortlisted = false }) => {
+      const myScore = scores[reviewer] ?? null;
+      const rated = [...reviewers].filter(id => typeof scores[id] === 'number');
+      // Keep peer feedback off the wire until this reviewer has rated this editor.
+      const peers = myScore === null ? [] : rated.filter(id => id !== reviewer).map(id => ({
+        name: names.get(id) || 'Reviewer ' + ([...reviewers].indexOf(id) + 1),
+        score: scores[id],
+        comment: comments[id] ?? '',
+      }));
+      return {
+        submitted, code, label, videos, note, hourlyRate, shortlisted,
+        myScore, myComment: comments[reviewer] ?? '', reviewCount: rated.length, peers,
+      };
+    });
     headers['X-Manage-Reviewers'] = String(manager);
     return Response.json(entries, { headers });
   } catch (error) {

@@ -58,8 +58,8 @@ test('only allowlisted Google accounts can read applications', async () => {
     { videos },
   ], assert.fail, reviewers, emptyTeam);
   assert.deepEqual(await response.json(), [
-    { videos, myScore: 8, reviewCount: 2 },
-    { videos, myScore: null, reviewCount: 0 },
+    { videos, myScore: 8, reviewCount: 2, shortlisted: false, myComment: '', peers: [{ name: 'Reviewer 2', score: 9, comment: '' }] },
+    { videos, myScore: null, reviewCount: 0, shortlisted: false, myComment: '', peers: [] },
   ]);
   assert.match(response.headers.get('cache-control'), /no-store/);
 });
@@ -120,4 +120,43 @@ test('content manager can grant and revoke access without delegating management'
   assert.equal((await call(manager, { action: 'revoke', email: guest })).status, 204);
   assert.equal((await call(guest)).status, 403);
   assert.equal((await call(guest, { code: saved.code, score: 6 })).status, 403);
+});
+
+test('peer scores and comments stay private until the viewer rates the same editor', async () => {
+  const peer = fingerprint('other@example.org');
+  const mine = fingerprint(reviewer.email);
+  const row = { scores: { [peer]: 9 }, comments: { [peer]: 'Great pacing' }, reviewerNames: { [peer]: 'Zack' } };
+  const get = async () => (await results(new Request(reviewUrl, { headers: { Authorization: 'Bearer x' } }),
+    async () => reviewer, async () => [row], assert.fail, reviewers, emptyTeam)).json();
+  const [hidden] = await get();
+  assert.deepEqual(hidden.peers, []);
+  assert.equal(hidden.reviewCount, 1);
+  assert.doesNotMatch(JSON.stringify(hidden), /Great pacing|Zack|9/);
+  row.scores[mine] = 7;
+  assert.deepEqual((await get())[0].peers, [{ name: 'Zack', score: 9, comment: 'Great pacing' }]);
+});
+
+test('shortlist changes are independent of review edits and comments are bounded', async () => {
+  const code = '123456789ABC';
+  let last;
+  const patch = body => results(new Request(reviewUrl, { method: 'PATCH', headers: { Authorization: 'Bearer x' },
+    body: JSON.stringify({ code, ...body }) }), async () => reviewer, assert.fail, async value => { last = value; return true; }, reviewers, emptyTeam);
+  assert.equal((await patch({ score: 8, comment: ' Interesting ' })).status, 204);
+  assert.deepEqual(last, { code, score: 8, comment: 'Interesting' });
+  assert.equal((await patch({ score: 8, comment: 'a'.repeat(2001) })).status, 400);
+  for (const shortlisted of [true, false]) {
+    assert.equal((await patch({ action: 'shortlist', shortlisted, score: 2 })).status, 204);
+    assert.deepEqual(last, { code, action: 'shortlist', shortlisted });
+  }
+});
+
+test('manager import keeps five links and skips existing samples', async () => {
+  const rows = [{ label: 'A', videos: [...videos, 'https://example.com/4', 'https://example.com/5'] }];
+  const saved = [];
+  const run = async () => (await results(new Request(reviewUrl, { method: 'PATCH', headers: { Authorization: 'Bearer x' },
+    body: JSON.stringify({ action: 'import', rows }) }), async () => reviewer, async () => saved, assert.fail, reviewers,
+    { ...emptyTeam, importRows: async batch => saved.push(...batch) })).json();
+  assert.equal((await run()).added, 1);
+  assert.equal(saved[0].videos.length, 5);
+  assert.deepEqual(await run(), { added: 0, skipped: ['A'] });
 });

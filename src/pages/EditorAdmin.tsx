@@ -4,12 +4,15 @@ import { signInWithPopup, signOut } from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 
-type Entry = { submitted: string; code: string; videos: string[]; note: string; hourlyRate?: number; myScore: number | null; reviewCount: number };
+type Entry = { label?: string; submitted: string; code: string; videos: string[]; note: string; hourlyRate?: number; myScore: number | null; reviewCount: number;
+  myComment: string; shortlisted: boolean; peers: { name: string; score: number; comment: string }[];
+};
+type Change = { score: number; comment: string } | { action: "shortlist"; shortlisted: boolean };
 
 function download(entries: Entry[]) {
   const rows = [
-    ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Why Forevergreen?", "Expected hourly wage (USD)"],
-    ...entries.map(entry => [entry.submitted, entry.code, ...[0, 1, 2].map(i => entry.videos[i] ?? ""), entry.note, entry.hourlyRate?.toFixed(2) ?? ""]),
+    ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Video 4", "Video 5", "Note", "Expected hourly wage (USD)", "Editor", "Work trial shortlist"],
+    ...entries.map(entry => [entry.submitted, entry.code, ...[0, 1, 2, 3, 4].map(i => entry.videos[i] ?? ""), entry.note, entry.hourlyRate?.toFixed(2) ?? "", entry.label ?? "", entry.shortlisted ? "Yes" : "No"]),
   ];
   function quote(value: string) {
     const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
@@ -25,39 +28,71 @@ function download(entries: Entry[]) {
 
 const button = "rounded-full bg-emerald-900 px-5 py-3 font-semibold text-white disabled:opacity-50";
 
-function EditorScore({ entry, save }: { entry: Entry; save: (score: number) => Promise<void> }) {
-  const [selected, setSelected] = useState("");
+function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => Promise<void> }) {
+  const [selected, setSelected] = useState<number>();
+  const [draft, setDraft] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [message, setMessage] = useState("");
+  const score = selected ?? entry.myScore;
+  const comment = draft ?? entry.myComment;
+  const scores = entry.myScore ? [entry.myScore, ...entry.peers.map(peer => peer.score)] : [];
 
-  async function submit() {
+  async function submit(change: Change) {
     setSaving(true);
-    setFailed(false);
+    setMessage("");
     try {
-      await save(Number(selected));
-      setSelected("");
+      await save(change);
+      if ("score" in change) {
+        setSelected(undefined);
+        setDraft(undefined);
+        setMessage("Review saved.");
+      } else setMessage(change.shortlisted ? "Added to the work trial shortlist." : "Removed from the shortlist.");
     } catch {
-      setFailed(true);
+      setMessage("Couldn’t save the change. Please try again.");
     } finally {
       setSaving(false);
     }
   }
 
-  return <div className="mt-4 flex flex-wrap items-center gap-3">
-    <label>Your score out of 10
-      <select className="ml-2 rounded border p-2" disabled={saving}
-        value={selected || entry.myScore?.toString() || ""} onChange={event => setSelected(event.target.value)}>
-        <option value="" disabled>Choose score</option>
-        {Array.from({ length: 10 }, (_, index) => index + 1).map(score =>
-          <option key={score} value={score}>{score}</option>
-        )}
-      </select>
+  return <section className="mt-5 space-y-4 border-t pt-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <label>Your score out of 10
+        <select className="ml-2 rounded border p-2" disabled={saving}
+          value={score ?? ""} onChange={event => setSelected(Number(event.target.value))}>
+          <option value="" disabled>Choose score</option>
+          {Array.from({ length: 10 }, (_, index) => index + 1).map(n => <option key={n}>{n}</option>)}
+        </select>
+      </label>
+      <button disabled={saving} aria-pressed={entry.shortlisted}
+        className="rounded-full border border-emerald-800 px-4 py-2 font-semibold aria-pressed:bg-emerald-100"
+        onClick={() => submit({ action: "shortlist", shortlisted: !entry.shortlisted })}>
+        {entry.shortlisted ? "Shortlisted for work trial · Remove" : "Shortlist for work trial"}
+      </button>
+    </div>
+    <label className="block">Your comment (optional)
+      <textarea className="mt-1 block w-full rounded-lg border p-3" rows={2} maxLength={2000}
+        placeholder="What stood out about the editing?" value={comment} disabled={saving}
+        onChange={event => setDraft(event.target.value)} />
     </label>
-    <button className={button} disabled={saving || !selected || Number(selected) === entry.myScore}
-      onClick={submit}>{saving ? "Saving…" : "Save score"}</button>
-    <span>{entry.reviewCount} of 3 reviews</span>
-    {failed && <p role="alert">Couldn’t save your score. Please try again.</p>}
-  </div>;
+    <div className="flex flex-wrap items-center gap-3">
+      <button className={button} disabled={saving || !score || (score === entry.myScore && comment === entry.myComment)}
+        onClick={() => score && submit({ score, comment })}>Save review</button>
+      <span role="status">{message}</span>
+    </div>
+    <div className="rounded-xl bg-emerald-50 p-4">
+      <h3 className="font-bold">Team reviews · {entry.reviewCount}</h3>
+      {!entry.myScore ? <p>Save your score to see other reviewers’ scores and comments.</p> : <>
+        {scores.length > 1 && <p>Average { (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) }/10</p>}
+        <p className="mt-2 font-semibold">You · {entry.myScore}/10</p>
+        {entry.myComment && <p className="whitespace-pre-wrap break-words">{entry.myComment}</p>}
+        {!entry.peers.length && <p>Waiting for another reviewer.</p>}
+        {entry.peers.map((peer, i) => <div className="mt-3 border-t pt-2" key={i}>
+          <p className="font-semibold">{peer.name} · {peer.score}/10</p>
+          <p className="whitespace-pre-wrap break-words">{peer.comment}</p>
+        </div>)}
+      </>}
+    </div>
+  </section>;
 }
 
 function TrackerTools({ manager, refresh }: { manager: boolean; refresh: () => Promise<unknown> }) {
@@ -112,6 +147,23 @@ function TrackerTools({ manager, refresh }: { manager: boolean; refresh: () => P
     }
   }
 
+  async function importFile(file: File) {
+    setBusy(true);
+    setMessage("");
+    try {
+      const rows = JSON.parse(await file.text());
+      if (!Array.isArray(rows) || !rows.length || rows.length > 50) throw new Error("Choose a file with 1–50 editors.");
+      if (!window.confirm(`Import ${rows.length} editors? Entries with matching sample links will be skipped.`)) return;
+      const { added, skipped } = await (await request({ action: "import", rows })).json();
+      setMessage(`Added ${added} editors.` + (skipped.length ? " Already matched " + skipped.join(", ") : ""));
+      await refresh();
+    } catch {
+      setMessage("Couldn’t confirm the import. Refresh and check your file before retrying.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const input = "block w-full rounded-lg border p-3";
   return <section className="mb-6">
     <div className="flex flex-wrap gap-3">
@@ -121,6 +173,14 @@ function TrackerTools({ manager, refresh }: { manager: boolean; refresh: () => P
           {id === "add" ? "Add applicant" : "Manage reviewers"}
         </button>)}
     </div>
+    {manager && <label className="mt-4 block">Import editors
+      <input className="ml-3 max-w-full" type="file" accept=".json" disabled={busy}
+        onChange={event => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) importFile(file);
+        }} />
+    </label>}
     {panel === "add" && <form className="mt-4 space-y-3 rounded-xl bg-white p-5"
       onSubmit={event => { event.preventDefault(); update("add", event.currentTarget); }}>
       <p>Add one to three video samples. Leave out contact details.</p>
@@ -170,15 +230,16 @@ export default function EditorAdmin() {
     },
   });
   const entries = query.data?.entries ?? [];
-  const shown = entries.filter(entry => entry.code.includes(search.trim().toUpperCase()));
+  const [trials, setTrials] = useState(false);
+  const shown = entries.filter(entry => (!trials || entry.shortlisted) && [entry.code, entry.label].some(value => value?.toUpperCase().includes(search.trim().toUpperCase())));
 
-  async function saveScore(code: string, score: number) {
+  async function saveReview(code: string, change: Change) {
     if (!user) throw new Error("Sign-in required");
     const token = await user.getIdToken();
     const response = await fetch("/api/editor-applications", {
       method: "PATCH",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify({ code, score }),
+      body: JSON.stringify({ code, ...change }),
     });
     if (!response.ok) throw new Error("Couldn’t save score");
     await query.refetch();
@@ -212,8 +273,9 @@ export default function EditorAdmin() {
           </div> : query.isPending ? "Loading applications…" : <>
             <TrackerTools key={user.uid} manager={query.data.manager} refresh={() => { setSearch(""); return query.refetch(); }} />
             <div className="mb-6 flex flex-wrap items-center gap-4">
-              <input type="search" aria-label="Search by Upwork code" placeholder="Search by Upwork code"
+              <input type="search" aria-label="Search name or code" placeholder="Search name or code"
                 className="rounded-xl border p-3" value={search} onChange={event => setSearch(event.target.value)} />
+              <label><input type="checkbox" checked={trials} onChange={event => setTrials(event.target.checked)} /> Work trial shortlist ({entries.filter(entry => entry.shortlisted).length})</label>
               <span>{shown.length} of {entries.length}</span>
               <button className="underline" disabled={query.isFetching} onClick={() => query.refetch()}>Refresh</button>
               <button className={button} disabled={!entries.length} onClick={() => download(entries)}>Download all CSV</button>
@@ -221,7 +283,7 @@ export default function EditorAdmin() {
             {!shown.length && <p>{entries.length ? "No matching applications." : "No applications yet."}</p>}
             {shown.map(entry => <article key={entry.code} className="mb-4 rounded-2xl bg-white p-6 shadow-sm">
               <div className="flex flex-wrap justify-between gap-2">
-                <h2 className="font-mono font-bold">{entry.code}</h2>
+                <h2 className="font-bold">{entry.label && entry.label + " · "}<span className="font-mono">{entry.code}</span></h2>
                 <time className="text-sm" dateTime={entry.submitted}>{new Date(entry.submitted).toLocaleString()}</time>
               </div>
               <p className="mt-2">Expected hourly wage {entry.hourlyRate == null ? "—" : `${entry.hourlyRate.toFixed(2)} USD/hr`}</p>
@@ -233,7 +295,7 @@ export default function EditorAdmin() {
                 <summary className="cursor-pointer">Application note</summary>
                 <p className="mt-3 whitespace-pre-wrap break-words">{entry.note}</p>
               </details>
-              <EditorScore key={user.uid} entry={entry} save={score => saveScore(entry.code, score)} />
+              <EditorScore key={user.uid} entry={entry} save={change => saveReview(entry.code, change)} />
             </article>)}
           </>}
       </div>
