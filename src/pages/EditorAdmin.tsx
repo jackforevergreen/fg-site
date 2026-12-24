@@ -115,7 +115,7 @@ function TrackerTools({ manager, refresh }: { manager: boolean; refresh: () => P
   const [message, setMessage] = useState("");
   async function request(body?: object) {
     const token = await auth.currentUser?.getIdToken();
-    const response = await fetch("/api/editor-applications" + (body ? "" : "?team"), {
+    const response = await fetch("/api/editor-reviews" + (body ? "" : "?team"), {
       method: body ? "PATCH" : "GET",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -241,17 +241,20 @@ export default function EditorAdmin() {
     enabled: !!user,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: false,
     refetchInterval: 60000,
     queryFn: async ({ signal }): Promise<{ entries: Entry[]; manager: boolean }> => {
       const token = await user!.getIdToken();
-      const response = await fetch("/api/editor-applications", {
+      const response = await fetch("/api/editor-reviews", {
         signal, headers: { Authorization: "Bearer " + token },
       });
       if (response.status === 403) throw new Error("forbidden");
-      if (!response.ok) throw new Error("unavailable");
+      if (!response.ok) throw new Error(String(response.status));
       return { entries: await response.json(), manager: response.headers.get("X-Manage-Reviewers") === "true" };
     },
   });
+  const reason = query.error?.message;
+  const denied = reason === "forbidden" || reason === "401";
   const entries = query.data?.entries ?? [];
   const [filter, setFilter] = useState("All");
   const matches = entries.filter(entry => [entry.code, entry.label].some(value =>
@@ -271,7 +274,7 @@ export default function EditorAdmin() {
   async function saveReview(code: string, change: Change) {
     if (!user) throw new Error("Sign-in required");
     const token = await user.getIdToken();
-    const response = await fetch("/api/editor-applications", {
+    const response = await fetch("/api/editor-reviews", {
       method: "PATCH",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({ code, ...change }),
@@ -302,10 +305,16 @@ export default function EditorAdmin() {
         </header>
         {failed && <p role="alert">Couldn’t update your sign-in. Please try again.</p>}
         {loading ? "Checking access…" : !user ? "Sign in with an approved Google account." :
-          query.isError ? <div role="alert">
-            {query.error.message === "forbidden" ? "This account doesn’t have editor reviewer access." : "Couldn’t load applications."}
-            <button className="ml-3 underline" onClick={() => query.refetch()}>Retry</button>
-          </div> : query.isPending ? "Loading applications…" : <>
+          <>
+          {query.isError && <div role="alert" className="mb-4">
+            {reason === "forbidden" ? "This account doesn’t have editor reviewer access." :
+              reason === "401" ? "Please sign out and sign back in." :
+              reason === "429" ? "Too many requests. Wait one minute before retrying." :
+              query.data ? "Couldn’t refresh applications." : "Couldn’t load applications."}
+            {query.data && !denied && " Showing the last loaded list."}
+            <button className="ml-3 underline" disabled={query.isFetching} onClick={() => query.refetch()}>Retry</button>
+          </div>}
+          {query.isPending ? "Loading applications…" : query.data && !denied && <>
             <TrackerTools key={user.uid} manager={query.data.manager} refresh={() => { setSearch(""); setFilter("All"); return query.refetch(); }} />
             <div className="mb-6 flex flex-wrap items-center gap-4">
               <input type="search" aria-label="Search name or code" placeholder="Search name or code"
@@ -348,6 +357,7 @@ export default function EditorAdmin() {
               <EditorScore key={user.uid} entry={entry} save={change => saveReview(entry.code, change)} />
             </article>)}
               </section>)}
+          </>}
           </>}
       </div>
     </main>

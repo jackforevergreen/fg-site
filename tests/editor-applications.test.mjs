@@ -209,3 +209,15 @@ test('import keeps partial and shared samples, reports invalid fields and skips 
   assert.equal(saved[0].hourlyRate, null);
   assert.equal((await (await run(rows)).json()).added, 0);
 });
+
+test('review traffic has a separate budget and cannot submit public applications', async () => {
+  const { default: review, config } = await import('../netlify/functions/editor-reviews.mjs');
+  const { config: form } = await import('../netlify/functions/editor-applications.mjs');
+  assert.equal(form.rateLimit.windowLimit, 10);
+  assert.equal(config.path, '/api/editor-reviews');
+  assert.deepEqual(config.rateLimit, { windowLimit: 300, windowSize: 60, aggregateBy: ['ip'] });
+  for (const method of ['GET', 'PATCH', 'POST']) {
+    const response = await review(new Request('https://example.org' + config.path, { method }));
+    assert.equal(response.status, method === 'POST' ? 405 : 401);
+  }
+});
