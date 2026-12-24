@@ -1,18 +1,18 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { signInWithPopup, signOut } from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 
 type Entry = { label?: string; submitted: string; code: string; videos: string[]; note: string; hourlyRate?: number; myScore: number | null; reviewCount: number;
-  myComment: string; shortlisted: boolean; peers: { name: string; score: number; comment: string }[];
+  noShot: boolean; myComment: string; shortlisted: boolean; peers: { name: string; score: number; comment: string }[];
 };
-type Change = { score: number; comment: string } | { action: "shortlist"; shortlisted: boolean };
+type Change = { action: "noShot" } | { score: number; comment: string } | { action: "shortlist"; shortlisted: boolean };
 
 function download(entries: Entry[]) {
   const rows = [
-    ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Video 4", "Video 5", "Note", "Expected hourly wage (USD)", "Editor", "Work trial shortlist"],
-    ...entries.map(entry => [entry.submitted, entry.code, ...[0, 1, 2, 3, 4].map(i => entry.videos[i] ?? ""), entry.note, entry.hourlyRate?.toFixed(2) ?? "", entry.label ?? "", entry.shortlisted ? "Yes" : "No"]),
+    ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Video 4", "Video 5", "Note", "Expected hourly wage (USD)", "Editor", "Work trial shortlist", "No shot"],
+    ...entries.map(entry => [entry.submitted, entry.code, ...[0, 1, 2, 3, 4].map(i => entry.videos[i] ?? ""), entry.note, entry.hourlyRate?.toFixed(2) ?? "", entry.label ?? "", entry.shortlisted ? "Yes" : "No", entry.noShot ? "Yes" : "No"]),
   ];
   function quote(value: string) {
     const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
@@ -46,7 +46,7 @@ function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => 
         setSelected(undefined);
         setDraft(undefined);
         setMessage("Review saved.");
-      } else setMessage(change.shortlisted ? "Added to the work trial shortlist." : "Removed from the shortlist.");
+      } else if ("shortlisted" in change) setMessage(change.shortlisted ? "Added to the work trial shortlist." : "Removed from the shortlist.");
     } catch {
       setMessage("Couldn’t save the change. Please try again.");
     } finally {
@@ -55,6 +55,7 @@ function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => 
   }
 
   return <section className="mt-5 space-y-4 border-t pt-4">
+    {entry.noShot ? <p className="font-semibold text-red-800">No shot · Out of consideration</p> : <>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <label>Your score out of 10
         <select className="ml-2 rounded border p-2" disabled={saving}
@@ -79,9 +80,10 @@ function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => 
         onClick={() => score && submit({ score, comment })}>Save review</button>
       <span role="status">{message}</span>
     </div>
+    </>}
     <div className="rounded-xl bg-emerald-50 p-4">
       <h3 className="font-bold">Team reviews · {entry.reviewCount}</h3>
-      {!entry.myScore ? <p>Save your score to see other reviewers’ scores and comments.</p> : <>
+      {!entry.myScore ? <p>{entry.noShot ? "Peer reviews remain hidden." : "Save your score to see other reviewers’ scores and comments."}</p> : <>
         {scores.length > 1 && <p>Average { (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) }/10</p>}
         <p className="mt-2 font-semibold">You · {entry.myScore}/10</p>
         {entry.myComment && <p className="whitespace-pre-wrap break-words">{entry.myComment}</p>}
@@ -92,6 +94,13 @@ function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => 
         </div>)}
       </>}
     </div>
+    {!entry.noShot && <button disabled={saving}
+      className="rounded-full border border-red-300 px-5 py-2 font-semibold text-red-800 hover:bg-red-50"
+      onClick={() => {
+        if (window.confirm(`Mark ${entry.label || entry.code} as No shot? This ends review for everyone and removes them from the work trial shortlist. Unsaved edits will be lost.`)) {
+          submit({ action: "noShot" });
+        }
+      }}>No shot</button>}
   </section>;
 }
 
@@ -233,6 +242,8 @@ export default function EditorAdmin() {
   const [trials, setTrials] = useState(false);
   const shown = entries.filter(entry => (!trials || entry.shortlisted) && [entry.code, entry.label].some(value => value?.toUpperCase().includes(search.trim().toUpperCase())));
 
+  const outCount = shown.filter(entry => entry.noShot).length;
+
   async function saveReview(code: string, change: Change) {
     if (!user) throw new Error("Sign-in required");
     const token = await user.getIdToken();
@@ -241,7 +252,7 @@ export default function EditorAdmin() {
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({ code, ...change }),
     });
-    if (!response.ok) throw new Error("Couldn’t save score");
+    if (response.status !== 409 && !response.ok) throw new Error("Couldn’t save review");
     await query.refetch();
   }
 
@@ -281,7 +292,10 @@ export default function EditorAdmin() {
               <button className={button} disabled={!entries.length} onClick={() => download(entries)}>Download all CSV</button>
             </div>
             {!shown.length && <p>{entries.length ? "No matching applications." : "No applications yet."}</p>}
-            {shown.map(entry => <article key={entry.code} className="mb-4 rounded-2xl bg-white p-6 shadow-sm">
+            {shown.map((entry, index) => <Fragment key={entry.code}>
+              {entry.noShot && !shown[index - 1]?.noShot &&
+                <h2 className="mb-4 mt-10 border-t pt-6 text-2xl font-bold text-red-900">No shot ({outCount})</h2>}
+              <article className="mb-4 rounded-2xl bg-white p-6 shadow-sm">
               <div className="flex flex-wrap justify-between gap-2">
                 <h2 className="font-bold">{entry.label && entry.label + " · "}<span className="font-mono">{entry.code}</span></h2>
                 <time className="text-sm" dateTime={entry.submitted}>{new Date(entry.submitted).toLocaleString()}</time>
@@ -296,7 +310,7 @@ export default function EditorAdmin() {
                 <p className="mt-3 whitespace-pre-wrap break-words">{entry.note}</p>
               </details>
               <EditorScore key={user.uid} entry={entry} save={change => saveReview(entry.code, change)} />
-            </article>)}
+            </article></Fragment>)}
           </>}
       </div>
     </main>

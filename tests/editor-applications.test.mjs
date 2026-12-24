@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handle, results } from '../netlify/functions/editor-applications.mjs';
+import { handle, results, saveScore } from '../netlify/functions/editor-applications.mjs';
 
 const videos = [1, 2, 3].map(i => 'https://example.com/' + i);
 const request = body => new Request('https://example.org/api/editor-applications', {
@@ -58,8 +58,8 @@ test('only allowlisted Google accounts can read applications', async () => {
     { videos },
   ], assert.fail, reviewers, emptyTeam);
   assert.deepEqual(await response.json(), [
-    { videos, myScore: 8, reviewCount: 2, shortlisted: false, myComment: '', peers: [{ name: 'Reviewer 2', score: 9, comment: '' }] },
-    { videos, myScore: null, reviewCount: 0, shortlisted: false, myComment: '', peers: [] },
+    { videos, myScore: 8, reviewCount: 2, shortlisted: false, noShot: false, myComment: '', peers: [{ name: 'Reviewer 2', score: 9, comment: '' }] },
+    { videos, myScore: null, reviewCount: 0, shortlisted: false, noShot: false, myComment: '', peers: [] },
   ]);
   assert.match(response.headers.get('cache-control'), /no-store/);
 });
@@ -159,4 +159,30 @@ test('manager import keeps five links and skips existing samples', async () => {
   assert.equal((await run()).added, 1);
   assert.equal(saved[0].videos.length, 5);
   assert.deepEqual(await run(), { added: 0, skipped: ['A'] });
+});
+
+test('one no shot ends review, clears the shortlist and sorts the entry last for everyone', async () => {
+  const code = '123456789ABC';
+  const row = { code, shortlisted: true, scores: { [fingerprint(reviewer.email)]: 9 } };
+  const ref = { firestore: { runTransaction: fn => fn({
+    get: async () => ({ exists: true, get: key => row[key] }),
+    update: (_, patch) => Object.assign(row, patch),
+  }) } };
+  const call = (body, email = reviewer.email) => results(new Request(reviewUrl, {
+    method: body ? 'PATCH' : 'GET', headers: { Authorization: 'Bearer test' },
+    body: JSON.stringify(body),
+  }), async () => ({ ...reviewer, email }), async () => [row, { code: 'ABCDEF012345' }],
+  (change, id, name) => saveScore(change, id, name, ref), reviewers, emptyTeam);
+  const reject = { code, action: 'noShot' };
+  assert.equal((await call(reject, 'outsider@example.org')).status, 403);
+  assert.equal((await call(reject, 'other@example.org')).status, 204);
+  assert.equal(row.shortlisted, false);
+  assert.equal((await call({ code, action: 'shortlist', shortlisted: true })).status, 409);
+  assert.equal((await call({ code, score: 10 })).status, 409);
+  const [active, out] = await (await call()).json();
+  assert.equal(active.noShot, false);
+  assert.equal(out.code, code);
+  assert.equal(out.noShot, true);
+  assert.equal(out.myScore, 9);
+  assert.equal(out.rejectedBy, undefined);
 });

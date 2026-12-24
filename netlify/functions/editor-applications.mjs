@@ -96,12 +96,17 @@ const shortlist = review.pick({ code: true }).extend({
   shortlisted: z.boolean(),
 });
 
-async function saveScore({ code, score, comment, shortlisted }, reviewer, name) {
-  const ref = collection().doc(code);
+const noShot = review.pick({ code: true }).extend({ action: z.literal('noShot') });
+
+export async function saveScore({ code, score, comment, shortlisted, action }, reviewer, name, ref = collection().doc(code)) {
   return ref.firestore.runTransaction(async transaction => {
     const snapshot = await transaction.get(ref);
     if (!snapshot.exists) return false;
-    if (shortlisted !== undefined) {
+    // Check inside the transaction so stale tabs cannot reopen an eliminated entry.
+    if (snapshot.get('noShot')) return action === 'noShot' ? true : 'closed';
+    if (action === 'noShot') {
+      transaction.update(ref, { noShot: true, shortlisted: false, rejectedBy: reviewer });
+    } else if (shortlisted !== undefined) {
       transaction.update(ref, { shortlisted });
     } else {
       transaction.set(ref, {
@@ -160,7 +165,7 @@ export async function results(request, authenticate = verify, read = list, write
         await store.save({ ...parsed.data, submitted: new Date().toISOString(), code });
         return Response.json({ code }, { status: 201, headers });
       }
-      if (body?.action && body.action !== 'shortlist') {
+      if (body?.action && !['shortlist', 'noShot'].includes(body.action)) {
         if (!manager) return deny();
         const parsed = membership.safeParse(body);
         if (!parsed.success) return new Response(null, { status: 400, headers });
@@ -169,9 +174,11 @@ export async function results(request, authenticate = verify, read = list, write
         await store.change(email, action === 'grant');
         return new Response(null, { status: 204, headers });
       }
-      const result = (body?.action === 'shortlist' ? shortlist : review).safeParse(body);
+      const schema = body?.action === 'noShot' ? noShot : body?.action === 'shortlist' ? shortlist : review;
+      const result = schema.safeParse(body);
       if (!result.success) return new Response(null, { status: 400, headers });
       const saved = await write(result.data, reviewer, user.name?.trim() || user.email.split('@')[0]);
+      if (saved === 'closed') return new Response(null, { status: 409, headers });
       return new Response(null, { status: saved ? 204 : 404, headers });
     }
     const rows = await read();
@@ -179,7 +186,7 @@ export async function results(request, authenticate = verify, read = list, write
     for (const row of rows) {
       for (const [id, name] of Object.entries(row.reviewerNames ?? {})) names.set(id, name);
     }
-    const entries = rows.map(({ scores = {}, comments = {}, submitted, code, label, videos, note, hourlyRate, shortlisted = false }) => {
+    const entries = rows.map(({ scores = {}, comments = {}, submitted, code, label, videos, note, hourlyRate, shortlisted = false, noShot = false }) => {
       const myScore = scores[reviewer] ?? null;
       const rated = [...reviewers].filter(id => typeof scores[id] === 'number');
       // Keep peer feedback off the wire until this reviewer has rated this editor.
@@ -189,10 +196,11 @@ export async function results(request, authenticate = verify, read = list, write
         comment: comments[id] ?? '',
       }));
       return {
-        submitted, code, label, videos, note, hourlyRate, shortlisted,
+        submitted, code, label, videos, note, hourlyRate, noShot, shortlisted: !noShot && shortlisted,
         myScore, myComment: comments[reviewer] ?? '', reviewCount: rated.length, peers,
       };
     });
+    entries.sort((a, b) => Number(a.noShot) - Number(b.noShot));
     headers['X-Manage-Reviewers'] = String(manager);
     return Response.json(entries, { headers });
   } catch (error) {
