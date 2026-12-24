@@ -41,6 +41,7 @@ const reviewer = {
   firebase: { sign_in_provider: 'google.com' },
 };
 const fingerprint = email => createHash('sha256').update(email).digest('hex');
+const emptyTeam = { emails: async () => [] };
 const reviewers = new Set([reviewer.email, 'other@example.org'].map(fingerprint));
 const reviewUrl = 'https://example.org/api/editor-applications';
 
@@ -50,12 +51,12 @@ test('only allowlisted Google accounts can read applications', async () => {
   assert.equal((await results(new Request(url), assert.fail, assert.fail)).status, 401);
   assert.equal((await results(req, async () => { throw new Error(); }, assert.fail)).status, 401);
   assert.equal((await results(req, async () => ({}), assert.fail)).status, 403);
-  assert.equal((await results(req, async () => ({ ...reviewer, email_verified: false }), assert.fail, assert.fail, reviewers)).status, 403);
-  assert.equal((await results(req, async () => ({ ...reviewer, email: 'stranger@example.org' }), assert.fail, assert.fail, reviewers)).status, 403);
+  assert.equal((await results(req, async () => ({ ...reviewer, email_verified: false }), assert.fail, assert.fail, reviewers, emptyTeam)).status, 403);
+  assert.equal((await results(req, async () => ({ ...reviewer, email: 'stranger@example.org' }), assert.fail, assert.fail, reviewers, emptyTeam)).status, 403);
   const response = await results(req, async () => reviewer, async () => [
     { videos, name: 'Alex', email: 'alex@example.org', scores: { [fingerprint(reviewer.email)]: 8, [fingerprint('other@example.org')]: 9 } },
     { videos },
-  ], assert.fail, reviewers);
+  ], assert.fail, reviewers, emptyTeam);
   assert.deepEqual(await response.json(), [
     { videos, myScore: 8, reviewCount: 2 },
     { videos, myScore: null, reviewCount: 0 },
@@ -80,12 +81,43 @@ test('only saves a valid score to the signed-in reviewer', async () => {
     body: JSON.stringify({ code, score, reviewer: 'other@example.org' }),
   });
   for (const score of [0, 11, 4.5, '7']) {
-    assert.equal((await results(patch(score), async () => reviewer, assert.fail, assert.fail, reviewers)).status, 400);
+    assert.equal((await results(patch(score), async () => reviewer, assert.fail, assert.fail, reviewers, emptyTeam)).status, 400);
   }
   const response = await results(patch(7), async () => reviewer, assert.fail, async (value, email) => {
     assert.deepEqual(value, { code, score: 7 });
     assert.equal(email, fingerprint(reviewer.email));
     return true;
-  }, reviewers);
+  }, reviewers, emptyTeam);
   assert.equal(response.status, 204);
+});
+
+test('content manager can grant and revoke access without delegating management', async () => {
+  const team = new Set();
+  let saved;
+  const store = {
+    emails: async () => [...team],
+    change: async (email, grant) => grant ? team.add(email) : team.delete(email),
+    save: async entry => { saved = entry; },
+  };
+  const manager = 'content@forevergreen.earth';
+  const guest = 'guest@example.org';
+  const call = (email, body, path = '') => results(new Request(reviewUrl + path, {
+    method: body ? 'PATCH' : 'GET', headers: { Authorization: 'Bearer test' },
+    body: JSON.stringify(body),
+  }), async () => ({ ...reviewer, email }), async () => [], async () => true, undefined, store);
+  assert.equal((await call('content@forvergreen.earth')).status, 403);
+  assert.equal((await call(manager)).headers.get('X-Manage-Reviewers'), 'true');
+  assert.equal((await call(manager, { action: 'grant', email: guest.toUpperCase() })).status, 204);
+  assert.deepEqual(await (await call(manager, undefined, '?team')).json(), [guest]);
+  assert.equal((await call(guest)).headers.get('X-Manage-Reviewers'), 'false');
+  assert.equal((await call(guest, undefined, '?team')).status, 403);
+  assert.equal((await call(guest, { action: 'grant', email: 'other@example.org' })).status, 403);
+  assert.equal((await call(guest, { action: 'add', videos: [] })).status, 400);
+  assert.equal((await call(guest, { action: 'add', videos: videos.slice(0, 1), email: guest })).status, 201);
+  assert.equal(saved.email, undefined);
+  assert.equal((await call(guest, { code: saved.code, score: 7 })).status, 204);
+  assert.equal((await call(manager, { action: 'revoke', email: manager })).status, 409);
+  assert.equal((await call(manager, { action: 'revoke', email: guest })).status, 204);
+  assert.equal((await call(guest)).status, 403);
+  assert.equal((await call(guest, { code: saved.code, score: 6 })).status, 403);
 });

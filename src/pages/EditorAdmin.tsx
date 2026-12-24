@@ -9,7 +9,7 @@ type Entry = { submitted: string; code: string; videos: string[]; note: string; 
 function download(entries: Entry[]) {
   const rows = [
     ["Submitted (UTC)", "Upwork code", "Video 1", "Video 2", "Video 3", "Why Forevergreen?", "Expected hourly wage (USD)"],
-    ...entries.map(entry => [entry.submitted, entry.code, ...entry.videos, entry.note, entry.hourlyRate?.toFixed(2) ?? ""]),
+    ...entries.map(entry => [entry.submitted, entry.code, ...[0, 1, 2].map(i => entry.videos[i] ?? ""), entry.note, entry.hourlyRate?.toFixed(2) ?? ""]),
   ];
   function quote(value: string) {
     const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
@@ -60,6 +60,95 @@ function EditorScore({ entry, save }: { entry: Entry; save: (score: number) => P
   </div>;
 }
 
+function TrackerTools({ manager, refresh }: { manager: boolean; refresh: () => Promise<unknown> }) {
+  const [panel, setPanel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  async function request(body?: object) {
+    const token = await auth.currentUser?.getIdToken();
+    const response = await fetch("/api/editor-applications" + (body ? "" : "?team"), {
+      method: body ? "PATCH" : "GET",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(response.status === 409 ? "That account is already a manager." :
+      response.status === 400 ? "Check the fields. Use distinct video links and leave out contact details." : "Couldn’t complete the request. Check your access and try again.");
+    return response;
+  }
+  const team = useQuery({
+    queryKey: ["editor-reviewers", auth.currentUser?.uid],
+    enabled: manager && panel === "team",
+    gcTime: 0, retry: false,
+    queryFn: async (): Promise<string[]> => (await request()).json(),
+  });
+
+  async function update(action: string, form?: HTMLFormElement, address?: string) {
+    const data = new FormData(form);
+    const email = address || String(data.get("email")).trim();
+    if (action !== "add" && !window.confirm(action === "grant"
+      ? `Allow ${email} to view, download, add and score editor applications?`
+      : `Remove reviewer access for ${email}?`)) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      if (action === "add") {
+        const response = await request({
+          action, videos: data.getAll("video").filter(Boolean),
+          note: String(data.get("note")).trim() || undefined,
+          hourlyRate: Number(data.get("rate")) || undefined,
+        });
+        setMessage("Applicant added. Upwork code " + (await response.json()).code);
+        await refresh();
+      } else {
+        await request({ action, email });
+        setMessage(action === "grant" ? "Access granted. Share the tracker link with the reviewer." : "Access removed.");
+        await team.refetch();
+      }
+      form?.reset();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const input = "block w-full rounded-lg border p-3";
+  return <section className="mb-6">
+    <div className="flex flex-wrap gap-3">
+      {(manager ? ["add", "team"] : ["add"]).map(id =>
+        <button key={id} className={button} disabled={busy} aria-expanded={panel === id}
+          onClick={() => { setPanel(panel === id ? "" : id); setMessage(""); }}>
+          {id === "add" ? "Add applicant" : "Manage reviewers"}
+        </button>)}
+    </div>
+    {panel === "add" && <form className="mt-4 space-y-3 rounded-xl bg-white p-5"
+      onSubmit={event => { event.preventDefault(); update("add", event.currentTarget); }}>
+      <p>Add one to three video samples. Leave out contact details.</p>
+      {[1, 2, 3].map(n => <label className="block" key={n}>Video {n}{n > 1 && " (optional)"}
+        <input className={input} name="video" type="url" placeholder="https://" required={n === 1} maxLength={2048} />
+      </label>)}
+      <label className="block">Hourly rate in USD (optional)<input className={input} name="rate" type="number" min="0.01" step="0.01" /></label>
+      <label className="block">Note (optional)<textarea name="note" className={input} maxLength={1000} /></label>
+      <button disabled={busy} className={button}>Save applicant</button>
+    </form>}
+    {manager && panel === "team" && <div className="mt-4 space-y-4 rounded-xl bg-white p-5">
+      <form className="space-y-3" onSubmit={event => { event.preventDefault(); update("grant", event.currentTarget); }}>
+        <label className="block">Reviewer’s Google email<input className={input} name="email" type="email" required maxLength={254} /></label>
+        <button disabled={busy} className={button}>Grant access</button>
+      </form>
+      <h2 className="font-bold">Additional reviewers</h2>
+      <p>The four managers keep access. Only managers can change this list.</p>
+      {team.isError ? <button onClick={() => team.refetch()}>Reload reviewer list</button> :
+        team.isPending ? "Loading…" : !team.data.length ? "No additional reviewers." :
+        team.data.map(email => <div key={email} className="flex flex-wrap justify-between gap-3">
+          <span className="break-all">{email}</span>
+          <button disabled={busy} className="text-red-800 underline" onClick={() => update("revoke", undefined, email)}>Remove access</button>
+        </div>)}
+    </div>}
+    {message && <p role="status" className="mt-3 font-semibold">{message}</p>}
+  </section>;
+}
+
 export default function EditorAdmin() {
   const { user, loading } = useAuth();
   const [search, setSearch] = useState("");
@@ -70,17 +159,17 @@ export default function EditorAdmin() {
     retry: false,
     gcTime: 0,
     refetchInterval: 60000,
-    queryFn: async ({ signal }): Promise<Entry[]> => {
+    queryFn: async ({ signal }): Promise<{ entries: Entry[]; manager: boolean }> => {
       const token = await user!.getIdToken();
       const response = await fetch("/api/editor-applications", {
         signal, headers: { Authorization: "Bearer " + token },
       });
       if (response.status === 403) throw new Error("forbidden");
       if (!response.ok) throw new Error("unavailable");
-      return response.json();
+      return { entries: await response.json(), manager: response.headers.get("X-Manage-Reviewers") === "true" };
     },
   });
-  const entries = query.data ?? [];
+  const entries = query.data?.entries ?? [];
   const shown = entries.filter(entry => entry.code.includes(search.trim().toUpperCase()));
 
   async function saveScore(code: string, score: number) {
@@ -116,11 +205,12 @@ export default function EditorAdmin() {
           {!loading && <button className={button} onClick={session}>{user ? "Sign out" : "Sign in with Google"}</button>}
         </header>
         {failed && <p role="alert">Couldn’t update your sign-in. Please try again.</p>}
-        {loading ? "Checking access…" : !user ? "Sign in with your Studio admin account." :
+        {loading ? "Checking access…" : !user ? "Sign in with an approved Google account." :
           query.isError ? <div role="alert">
-            {query.error.message === "forbidden" ? "This account doesn’t have Studio admin access." : "Couldn’t load applications."}
+            {query.error.message === "forbidden" ? "This account doesn’t have editor reviewer access." : "Couldn’t load applications."}
             <button className="ml-3 underline" onClick={() => query.refetch()}>Retry</button>
           </div> : query.isPending ? "Loading applications…" : <>
+            <TrackerTools key={user.uid} manager={query.data.manager} refresh={() => { setSearch(""); return query.refetch(); }} />
             <div className="mb-6 flex flex-wrap items-center gap-4">
               <input type="search" aria-label="Search by Upwork code" placeholder="Search by Upwork code"
                 className="rounded-xl border p-3" value={search} onChange={event => setSearch(event.target.value)} />
@@ -140,7 +230,7 @@ export default function EditorAdmin() {
                   className="font-semibold underline underline-offset-4">Video {i + 1} ↗</a>)}
               </div>
               <details>
-                <summary className="cursor-pointer">Why Forevergreen?</summary>
+                <summary className="cursor-pointer">Application note</summary>
                 <p className="mt-3 whitespace-pre-wrap break-words">{entry.note}</p>
               </details>
               <EditorScore key={user.uid} entry={entry} save={score => saveScore(entry.code, score)} />
