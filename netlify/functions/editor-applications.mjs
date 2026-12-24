@@ -219,7 +219,7 @@ export async function results(request, authenticate = verify, read = list, write
     for (const row of rows) {
       for (const [id, name] of Object.entries(row.reviewerNames ?? {})) names.set(id, name);
     }
-    const entries = rows.map(({ scores = {}, comments = {}, submitted, code, label, videos, note, hourlyRate, shortlisted = false, noShot = false }) => {
+    const ranked = rows.map(({ scores = {}, comments = {}, submitted, code, label, videos, note, hourlyRate, shortlisted = false, noShot = false }) => {
       const myScore = scores[reviewer] ?? null;
       const rated = [...reviewers].filter(id => typeof scores[id] === 'number');
       // Keep peer feedback off the wire until this reviewer has rated this editor.
@@ -228,12 +228,15 @@ export async function results(request, authenticate = verify, read = list, write
         score: scores[id],
         comment: comments[id] ?? '',
       }));
-      return {
+      const average = rated.length ? rated.reduce((sum, id) => sum + scores[id], 0) / rated.length : -1;
+      return { average, entry: {
         submitted, code, label, videos, note, hourlyRate, noShot, shortlisted: !noShot && shortlisted,
         myScore, myComment: comments[reviewer] ?? '', reviewCount: rated.length, peers,
-      };
+      } };
     });
-    entries.sort((a, b) => Number(a.noShot) - Number(b.noShot));
+    ranked.sort((a, b) => Number(a.entry.noShot) - Number(b.entry.noShot)
+      || b.average - a.average || b.entry.reviewCount - a.entry.reviewCount);
+    const entries = ranked.map(({ entry }) => entry);
     headers['X-Manage-Reviewers'] = String(manager);
     return Response.json(entries, { headers });
   } catch (error) {

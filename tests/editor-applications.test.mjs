@@ -221,3 +221,16 @@ test('review traffic has a separate budget and cannot submit public applications
     assert.equal(response.status, method === 'POST' ? 405 : 401);
   }
 });
+
+test('new reviewers get highest team averages first even for Golden Tickets', async () => {
+  const peer = fingerprint('other@example.org');
+  const rows = [false, true].flatMap(shortlisted => [null, 4, 9].map(score => ({
+    shortlisted, code: String(score), scores: score ? { [peer]: score } : {},
+  })));
+  const entries = await (await results(new Request(reviewUrl, { headers: { Authorization: 'Bearer x' } }),
+    async () => reviewer, async () => rows, assert.fail, reviewers, emptyTeam)).json();
+  for (const ticket of [false, true]) {
+    assert.deepEqual(entries.filter(e => e.shortlisted === ticket).map(e => e.code), ['9', '4', 'null']);
+  }
+  assert.ok(entries.every(e => !('average' in e) && !e.peers.length));
+});

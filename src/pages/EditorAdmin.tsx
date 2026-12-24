@@ -60,7 +60,7 @@ function EditorScore({ entry, save }: { entry: Entry; save: (change: Change) => 
   }
 
   return <section className="mt-5 space-y-4 border-t pt-4">
-    {entry.noShot ? <p className="font-semibold text-red-800">No shot · Out of consideration</p> : <>
+    {entry.noShot ? <p className="font-semibold text-red-800">No shot · Out of consideration · Highest team average first</p> : <>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <label>Your score out of 10
         <select className="ml-2 rounded border p-2" disabled={saving}
@@ -261,13 +261,13 @@ export default function EditorAdmin() {
     value?.toUpperCase().includes(search.trim().toUpperCase())));
   const active = matches.filter(entry => !entry.noShot && !entry.shortlisted);
   const groups = [
-    { title: "Golden Ticket", description: "Ready for a paid work trial", color: "bg-amber-100 text-amber-950",
+    { title: "Golden Ticket", description: "Ready for a paid work trial · Highest team average first", color: "bg-amber-100 text-amber-950",
       rows: matches.filter(entry => entry.shortlisted && !entry.noShot) },
-    { title: "Needs your rating", description: "Rate these editors to see team feedback", color: "bg-sky-100 text-sky-950",
+    { title: "Needs your rating", description: "Highest team average first · Rate to reveal feedback", color: "bg-sky-100 text-sky-950",
       rows: active.filter(entry => !entry.myScore) },
     { title: "Ranked", description: "Highest average score first", color: "bg-emerald-100 text-emerald-950",
-      rows: active.filter(entry => entry.myScore).sort((a, b) => average(b) - average(a) || b.reviewCount - a.reviewCount) },
-    { title: "No shot", description: "Out of consideration", color: "bg-red-100 text-red-950",
+      rows: active.filter(entry => entry.myScore) },
+    { title: "No shot", description: "Out of consideration · Highest team average first", color: "bg-red-100 text-red-950",
       rows: matches.filter(entry => entry.noShot) },
   ];
 
