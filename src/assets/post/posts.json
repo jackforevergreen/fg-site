@@ -3,6 +3,16 @@
   "description": "We believe in creating a community where sustainability is accessible for everyone. We are building the future of our planet, one tree at a time.",
   "posts": [
     {
+      "id": "fijihasawaterproblem",
+      "title": "Fiji Has a Water Problem",
+      "description": "Fiji exports hundreds of millions of liters of bottled water, yet declared a national disaster in 2026 as drought left communities short of drinking water.",
+      "link": "https://www.forevergreen.earth/post/fiji-has-a-water-problem",
+      "slug": "fiji-has-a-water-problem",
+      "pubDate": "2026-12-28T12:00:00.000Z",
+      "imageUrl": "/post/fiji-has-a-water-problem/thumbnail.jpg",
+      "author": "Forevergreen"
+    },
+    {
       "id": "theriseofusselfstorage",
       "title": "The Rise of US Self Storage",
       "description": "America has over 50,000 self-storage facilities. How self-storage grew from a few Texas garages into a booming business, and why Americans keep running out of room.",
